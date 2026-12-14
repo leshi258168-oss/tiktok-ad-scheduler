@@ -1,9 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronDown, Plus } from 'lucide-react';
 
-/**
- * 下拉联想已有项 + 允许直接输入新名称
- */
 export default function ComboInput({
   label,
   value,

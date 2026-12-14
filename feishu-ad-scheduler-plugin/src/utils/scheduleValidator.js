@@ -2,12 +2,12 @@ export const TIMEZONE = 'Asia/Shanghai';
 export const BOUNDARY_RULE = 'left_closed_right_open';
 
 export const ALLOWED_INTERVALS = [
-  { value: 10, label: '10分钟', short: '10m', color: '#3370FF' },
-  { value: 15, label: '15分钟', short: '15m', color: '#00B42A' },
-  { value: 20, label: '20分钟', short: '20m', color: '#14C9C9' },
-  { value: 30, label: '30分钟', short: '30m', color: '#FF7D00' },
-  { value: 60, label: '1小时', short: '1h', color: '#722ED1' },
-  { value: 120, label: '2小时', short: '2h', color: '#EB2F96' },
+  { value: 10, label: '10分钟', short: '10m', color: '#2F6BFF' },
+  { value: 15, label: '15分钟', short: '15m', color: '#10B981' },
+  { value: 20, label: '20分钟', short: '20m', color: '#06B6D4' },
+  { value: 30, label: '30分钟', short: '30m', color: '#F59E0B' },
+  { value: 60, label: '1小时', short: '1h', color: '#8B5CF6' },
+  { value: 120, label: '2小时', short: '2h', color: '#EC4899' },
 ];
 
 export const ALLOWED_INTERVAL_VALUES = ALLOWED_INTERVALS.map((i) => i.value);
@@ -18,14 +18,49 @@ export function getIntervalMeta(minutes) {
       value: Number(minutes),
       label: `${minutes}分钟`,
       short: `${minutes}m`,
-      color: '#646A73',
+      color: '#64748B',
     }
   );
 }
 
+export function uid(prefix = 'id') {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function getTodayBeijingDate() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+export function addDays(dateStr, days) {
+  if (!isValidDateStr(dateStr)) return getTodayBeijingDate();
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function isValidDateStr(dateStr) {
+  if (typeof dateStr !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 /**
  * 解析 HH:MM 为从 00:00 起的分钟数（支持 00:00 ~ 24:00）
- * 非法返回 null
  */
 export function parseTimeToMinutes(timeStr) {
   if (typeof timeStr !== 'string') return null;
@@ -42,12 +77,7 @@ export function parseTimeToMinutes(timeStr) {
 }
 
 /**
- * 强校验时段列表：
- * 1. 至少 1 个时段
- * 2. 格式为 HH:MM（00:00 ~ 24:00）
- * 3. 严禁跨天 / 零长度：start_time < end_time
- * 4. 频率必须在 [10, 15, 20, 30, 60, 120] 中
- * 5. 左闭右开 [start, end) 语义下严禁任何重叠（允许 07:00-10:00 紧接 10:00-12:00）
+ * 强校验单个时段列表（北京时间、禁止跨天、禁止重叠、左闭右开）
  */
 export function validateTimeSlots(slots) {
   const errors = [];
@@ -73,31 +103,31 @@ export function validateTimeSlots(slots) {
     const interval = Number(slot.interval_minutes);
 
     if (startMin === null) {
-      const msg = `第 ${idx + 1} 个时段开始时间格式无效（需 HH:MM，范围 00:00-23:59）`;
+      const msg = `时段 ${idx + 1} 开始时间无效`;
       errors.push(msg);
       slotErrors[key] = msg;
       return;
     }
     if (startMin === 1440) {
-      const msg = `第 ${idx + 1} 个时段开始时间不能为 24:00`;
+      const msg = `时段 ${idx + 1} 开始时间不能为 24:00`;
       errors.push(msg);
       slotErrors[key] = msg;
       return;
     }
     if (endMin === null) {
-      const msg = `第 ${idx + 1} 个时段结束时间格式无效（需 HH:MM，范围 00:01-24:00）`;
+      const msg = `时段 ${idx + 1} 结束时间无效`;
       errors.push(msg);
       slotErrors[key] = msg;
       return;
     }
     if (startMin >= endMin) {
-      const msg = `第 ${idx + 1} 个时段（${slot.start_time}-${slot.end_time}）非法：禁止跨天或零长度时段，结束时间必须晚于开始时间`;
+      const msg = `时段 ${idx + 1}（${slot.start_time}-${slot.end_time}）非法：禁止跨天或零长度，结束时间必须晚于开始时间`;
       errors.push(msg);
       slotErrors[key] = msg;
       return;
     }
     if (!ALLOWED_INTERVAL_VALUES.includes(interval)) {
-      const msg = `第 ${idx + 1} 个时段频率不在允许范围（10/15/20/30/60/120 分钟）`;
+      const msg = `时段 ${idx + 1} 执行频率不在允许范围`;
       errors.push(msg);
       slotErrors[key] = msg;
       return;
@@ -114,15 +144,15 @@ export function validateTimeSlots(slots) {
     });
   });
 
-  // 按开始时间排序检查重叠（左闭右开：prev.endMin > curr.startMin 即视为重叠）
   const sorted = [...parsed].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1];
     const curr = sorted[i];
     if (prev.endMin > curr.startMin) {
-      const overlapStart = curr.startMin;
-      const overlapEnd = Math.min(prev.endMin, curr.endMin);
-      overlapSegments.push({ startMin: overlapStart, endMin: overlapEnd });
+      overlapSegments.push({
+        startMin: curr.startMin,
+        endMin: Math.min(prev.endMin, curr.endMin),
+      });
       const msg = `时段重叠：${prev.start_time}-${prev.end_time} 与 ${curr.start_time}-${curr.end_time} 存在交叉（仅允许首尾相接）`;
       errors.push(msg);
       slotErrors[prev.key] = msg;
@@ -130,18 +160,131 @@ export function validateTimeSlots(slots) {
     }
   }
 
-  const normalized = sorted.map((s) => ({
-    start_time: s.start_time,
-    end_time: s.end_time,
-    interval_minutes: s.interval_minutes,
-  }));
-
   return {
     valid: errors.length === 0,
     errors,
     slotErrors,
     overlapSegments,
-    normalized,
+    normalized: sorted.map((s) => ({
+      start_time: s.start_time,
+      end_time: s.end_time,
+      interval_minutes: s.interval_minutes,
+    })),
+  };
+}
+
+/**
+ * 强校验完整执行计划（支持 daily 每天 / date_ranges 多段独立日期范围）
+ * - date_ranges 下：每段必须 start_date <= end_date
+ * - 多段日期之间严格不交叉（闭区间校验：prev.end_date < curr.start_date）
+ * - 每个日期段内部的时段独立执行强校验
+ */
+export function validateScheduleConfig(schedule) {
+  if (!schedule || (schedule.schedule_type !== 'daily' && schedule.schedule_type !== 'date_ranges')) {
+    return {
+      valid: false,
+      errors: ['无效的执行日类型'],
+      dailyValidation: null,
+      rangeValidations: {},
+      rangeErrors: {},
+      normalized: null,
+    };
+  }
+
+  if (schedule.schedule_type === 'daily') {
+    const dailyVal = validateTimeSlots(schedule.time_slots || []);
+    return {
+      valid: dailyVal.valid,
+      errors: dailyVal.errors,
+      dailyValidation: dailyVal,
+      rangeValidations: {},
+      rangeErrors: {},
+      normalized: {
+        schedule_type: 'daily',
+        time_slots: dailyVal.normalized,
+      },
+    };
+  }
+
+  // date_ranges 模式
+  const ranges = schedule.date_ranges || [];
+  const errors = [];
+  const rangeErrors = {};
+  const rangeValidations = {};
+
+  if (ranges.length === 0) {
+    return {
+      valid: false,
+      errors: ['请至少添加一个执行日期段'],
+      dailyValidation: null,
+      rangeValidations,
+      rangeErrors,
+      normalized: null,
+    };
+  }
+
+  const parsedRanges = [];
+
+  ranges.forEach((r, idx) => {
+    const key = r.id || String(idx);
+    const start = (r.start_date || '').trim();
+    const end = (r.end_date || '').trim();
+    const slotVal = validateTimeSlots(r.time_slots || []);
+    rangeValidations[key] = slotVal;
+
+    if (!isValidDateStr(start) || !isValidDateStr(end)) {
+      const msg = `日期段 ${idx + 1} 请选择有效的开始和结束日期`;
+      errors.push(msg);
+      rangeErrors[key] = msg;
+    } else if (start > end) {
+      const msg = `日期段 ${idx + 1}（${start} 至 ${end}）非法：结束日期不能早于开始日期`;
+      errors.push(msg);
+      rangeErrors[key] = msg;
+    } else {
+      parsedRanges.push({
+        key,
+        idx,
+        start_date: start,
+        end_date: end,
+        time_slots: slotVal.normalized,
+      });
+    }
+
+    if (!slotVal.valid) {
+      errors.push(`日期段 ${idx + 1}：${slotVal.errors[0]}`);
+    }
+  });
+
+  // 校验多段日期互不交叉（日期为闭区间，prev.end_date >= curr.start_date 即重叠）
+  const sortedRanges = [...parsedRanges].sort((a, b) =>
+    a.start_date.localeCompare(b.start_date) || a.end_date.localeCompare(b.end_date)
+  );
+
+  for (let i = 1; i < sortedRanges.length; i++) {
+    const prev = sortedRanges[i - 1];
+    const curr = sortedRanges[i];
+    if (prev.end_date >= curr.start_date) {
+      const msg = `日期范围交叉：${prev.start_date}~${prev.end_date} 与 ${curr.start_date}~${curr.end_date} 存在重叠日期`;
+      errors.push(msg);
+      rangeErrors[prev.key] = msg;
+      rangeErrors[curr.key] = msg;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    dailyValidation: null,
+    rangeValidations,
+    rangeErrors,
+    normalized: {
+      schedule_type: 'date_ranges',
+      date_ranges: sortedRanges.map((r) => ({
+        start_date: r.start_date,
+        end_date: r.end_date,
+        time_slots: r.time_slots,
+      })),
+    },
   };
 }
 
@@ -151,33 +294,84 @@ export function formatTimeSlotsSummary(slots) {
     (a, b) => (parseTimeToMinutes(a.start_time) ?? 0) - (parseTimeToMinutes(b.start_time) ?? 0)
   );
   return sorted
-    .map((s) => {
-      const meta = getIntervalMeta(s.interval_minutes);
-      return `${s.start_time}-${s.end_time}(${meta.short})`;
-    })
+    .map((s) => `${s.start_time}-${s.end_time}(${getIntervalMeta(s.interval_minutes).short})`)
     .join(' | ');
 }
 
-export function safeParseSlotsJson(jsonStr) {
-  if (!jsonStr || typeof jsonStr !== 'string') return [];
+export function formatScheduleSummary(schedule) {
+  if (!schedule) return '';
+  if (schedule.schedule_type === 'date_ranges') {
+    const ranges = schedule.date_ranges || [];
+    return ranges
+      .map((r) => `[${r.start_date}~${r.end_date}] ${formatTimeSlotsSummary(r.time_slots)}`)
+      .join('；');
+  }
+  return `[每天] ${formatTimeSlotsSummary(schedule.time_slots || [])}`;
+}
+
+/**
+ * 解析飞书单元格中的 JSON（向下兼容旧版纯时段数组）
+ */
+export function safeParseScheduleJson(jsonStr) {
+  const fallback = {
+    schedule_type: 'daily',
+    time_slots: [],
+    date_ranges: [],
+  };
+  if (!jsonStr || typeof jsonStr !== 'string') return fallback;
   try {
-    const data = JSON.parse(jsonStr);
-    if (!Array.isArray(data)) return [];
-    return data
-      .filter((s) => s && typeof s.start_time === 'string' && typeof s.end_time === 'string')
-      .map((s, idx) => ({
-        id: `slot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-        start_time: s.start_time,
-        end_time: s.end_time,
-        interval_minutes: Number(s.interval_minutes) || 10,
-      }));
+    const parsed = JSON.parse(jsonStr);
+    // 兼容 v1/v2 旧版：纯数组视为 daily 模式
+    if (Array.isArray(parsed)) {
+      return {
+        schedule_type: 'daily',
+        time_slots: parsed
+          .filter((s) => s && typeof s.start_time === 'string' && typeof s.end_time === 'string')
+          .map((s) => ({
+            id: uid('slot'),
+            start_time: s.start_time,
+            end_time: s.end_time,
+            interval_minutes: Number(s.interval_minutes) || 10,
+          })),
+        date_ranges: [],
+      };
+    }
+    if (parsed && parsed.schedule_type === 'date_ranges' && Array.isArray(parsed.date_ranges)) {
+      return {
+        schedule_type: 'date_ranges',
+        time_slots: [],
+        date_ranges: parsed.date_ranges.map((r) => ({
+          id: uid('range'),
+          start_date: r.start_date || '',
+          end_date: r.end_date || '',
+          time_slots: (r.time_slots || []).map((s) => ({
+            id: uid('slot'),
+            start_time: s.start_time,
+            end_time: s.end_time,
+            interval_minutes: Number(s.interval_minutes) || 10,
+          })),
+        })),
+      };
+    }
+    if (parsed && parsed.schedule_type === 'daily' && Array.isArray(parsed.time_slots)) {
+      return {
+        schedule_type: 'daily',
+        time_slots: parsed.time_slots.map((s) => ({
+          id: uid('slot'),
+          start_time: s.start_time,
+          end_time: s.end_time,
+          interval_minutes: Number(s.interval_minutes) || 10,
+        })),
+        date_ranges: [],
+      };
+    }
+    return fallback;
   } catch {
-    return [];
+    return fallback;
   }
 }
 
 export function formatBeijingNow() {
-  const now = new Date();
   const parts = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -187,32 +381,54 @@ export function formatBeijingNow() {
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
-  }).formatToParts(now);
+  }).formatToParts(new Date());
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
 }
 
 export function buildExportPayload(tasks) {
   return {
-    schema_version: '1.0.0',
+    schema_version: '2.0.0',
     timezone: TIMEZONE,
     boundary_rule: BOUNDARY_RULE,
     exported_at: formatBeijingNow(),
-    tasks: tasks.map((t) => ({
-      record_id: t.id,
-      enabled: Boolean(t.enabled),
-      hierarchy: {
-        product: t.product,
-        site: t.site,
-        ad_group: t.ad_group,
-        item: t.item,
-      },
-      time_slots: (t.time_slots || []).map((s) => ({
-        start_time: s.start_time,
-        end_time: s.end_time,
-        interval_minutes: Number(s.interval_minutes),
-      })),
-      updated_at: t.updated_at || '',
-    })),
+    tasks: tasks.map((t) => {
+      const sch = t.schedule || { schedule_type: 'daily', time_slots: [] };
+      const schedulePayload =
+        sch.schedule_type === 'date_ranges'
+          ? {
+              schedule_type: 'date_ranges',
+              date_ranges: (sch.date_ranges || []).map((r) => ({
+                start_date: r.start_date,
+                end_date: r.end_date,
+                time_slots: (r.time_slots || []).map((s) => ({
+                  start_time: s.start_time,
+                  end_time: s.end_time,
+                  interval_minutes: Number(s.interval_minutes),
+                })),
+              })),
+            }
+          : {
+              schedule_type: 'daily',
+              time_slots: (sch.time_slots || []).map((s) => ({
+                start_time: s.start_time,
+                end_time: s.end_time,
+                interval_minutes: Number(s.interval_minutes),
+              })),
+            };
+
+      return {
+        record_id: t.id,
+        enabled: Boolean(t.enabled),
+        hierarchy: {
+          product: t.product,
+          site: t.site,
+          ad_group: t.ad_group,
+          item: t.item,
+        },
+        schedule: schedulePayload,
+        updated_at: t.updated_at || '',
+      };
+    }),
   };
 }
