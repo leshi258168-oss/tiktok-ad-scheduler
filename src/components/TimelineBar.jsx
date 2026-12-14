@@ -1,9 +1,6 @@
 import React from 'react';
 import { getIntervalMeta, parseTimeToMinutes } from '../utils/scheduleValidator.js';
 
-/**
- * 24小时可视化时间轴（北京时间 00:00 - 24:00）
- */
 export default function TimelineBar({ slots = [], overlapSegments = [], compact = false }) {
   const validSegments = slots
     .map((s) => {
@@ -17,7 +14,6 @@ export default function TimelineBar({ slots = [], overlapSegments = [], compact 
         leftPct: (start / 1440) * 100,
         widthPct: ((end - start) / 1440) * 100,
         color: meta.color,
-        label: `${s.start_time}-${s.end_time}`,
         title: `${s.start_time} - ${s.end_time} · 每${meta.label}`,
       };
     })
@@ -30,9 +26,9 @@ export default function TimelineBar({ slots = [], overlapSegments = [], compact 
     <div className={`timeline-wrap ${compact ? 'is-compact' : ''}`}>
       {!compact && (
         <div className="timeline-meta">
-          <span className="timeline-meta-label">24小时覆盖分布</span>
+          <span className="timeline-meta-label">24小时时间轴</span>
           <span className="timeline-meta-stat">
-            {validSegments.length} 个时段 · 覆盖 {totalHoursText} 小时
+            {validSegments.length} 段 · 共 {totalHoursText} 小时
           </span>
         </div>
       )}

@@ -1,8 +1,9 @@
 import { bitable, FieldType } from '@lark-base-open/js-sdk';
 import {
   formatBeijingNow,
-  formatTimeSlotsSummary,
-  safeParseSlotsJson,
+  formatScheduleSummary,
+  safeParseScheduleJson,
+  uid,
 } from '../utils/scheduleValidator.js';
 
 export const REQUIRED_COLUMNS = [
@@ -16,21 +17,25 @@ export const REQUIRED_COLUMNS = [
   { key: 'updated_at', name: '更新时间', type: FieldType.Text },
 ];
 
-const LOCAL_STORAGE_KEY = 'feishu_ad_scheduler_preview_tasks_v1';
+const LOCAL_STORAGE_KEY = 'feishu_ad_scheduler_preview_tasks_v3';
 
 const DEMO_SEED_TASKS = [
   {
     id: 'demo_rec_01',
-    product: '产品A',
-    site: 'US',
-    ad_group: '核心词精准组',
+    product: '吸尘器',
+    site: '美国',
+    ad_group: '链接1-26.8.31',
     item: 'SKU-10086',
     enabled: true,
-    time_slots: [
-      { id: 'd1', start_time: '07:00', end_time: '10:00', interval_minutes: 10 },
-      { id: 'd2', start_time: '12:00', end_time: '14:00', interval_minutes: 20 },
-    ],
-    summary: '07:00-10:00(10m) | 12:00-14:00(20m)',
+    schedule: {
+      schedule_type: 'daily',
+      time_slots: [
+        { id: 'd1', start_time: '07:00', end_time: '10:00', interval_minutes: 10 },
+        { id: 'd2', start_time: '12:00', end_time: '14:00', interval_minutes: 20 },
+      ],
+      date_ranges: [],
+    },
+    summary: '[每天] 07:00-10:00(10m) | 12:00-14:00(20m)',
     updated_at: '2026-12-14 09:30:00',
   },
 ];
@@ -62,11 +67,36 @@ function withTimeout(promise, ms = 2500) {
   ]);
 }
 
+function serializeCleanSchedule(schedule) {
+  if (schedule.schedule_type === 'date_ranges') {
+    return {
+      schedule_type: 'date_ranges',
+      date_ranges: (schedule.date_ranges || []).map((r) => ({
+        start_date: r.start_date,
+        end_date: r.end_date,
+        time_slots: (r.time_slots || []).map((s) => ({
+          start_time: s.start_time,
+          end_time: s.end_time,
+          interval_minutes: Number(s.interval_minutes),
+        })),
+      })),
+    };
+  }
+  return {
+    schedule_type: 'daily',
+    time_slots: (schedule.time_slots || []).map((s) => ({
+      start_time: s.start_time,
+      end_time: s.end_time,
+      interval_minutes: Number(s.interval_minutes),
+    })),
+  };
+}
+
 class BitableService {
   constructor() {
-    this.mode = 'unknown'; // 'feishu' | 'local'
+    this.mode = 'unknown';
     this.table = null;
-    this.fieldMap = {}; // key -> { id, type, name }
+    this.fieldMap = {};
   }
 
   async init() {
@@ -79,7 +109,7 @@ class BitableService {
         return { mode: 'feishu', missingColumns: missing };
       }
     } catch {
-      // 非飞书宿主环境，降级为本地演示模式
+      // 降级本地预览模式
     }
     this.mode = 'local';
     if (!localStorage.getItem(LOCAL_STORAGE_KEY)) {
@@ -148,12 +178,9 @@ class BitableService {
         const updated_at = extractText(fields[this.fieldMap.updated_at.id]);
         const enabledVal = fields[this.fieldMap.enabled.id];
 
-        // 跳过完全空白的默认占位行
-        if (!product && !site && !ad_group && !item && !slotsRaw) {
-          continue;
-        }
+        if (!product && !site && !ad_group && !item && !slotsRaw) continue;
 
-        const time_slots = safeParseSlotsJson(slotsRaw);
+        const schedule = safeParseScheduleJson(slotsRaw);
         tasks.push({
           id: rec.recordId,
           product,
@@ -161,8 +188,8 @@ class BitableService {
           ad_group,
           item,
           enabled: Boolean(enabledVal),
-          time_slots,
-          summary: summary || formatTimeSlotsSummary(time_slots),
+          schedule,
+          summary: summary || formatScheduleSummary(schedule),
           updated_at,
         });
       }
@@ -174,12 +201,8 @@ class BitableService {
   }
 
   _buildFeishuFieldsPayload(task) {
-    const cleanSlots = (task.time_slots || []).map((s) => ({
-      start_time: s.start_time,
-      end_time: s.end_time,
-      interval_minutes: Number(s.interval_minutes),
-    }));
-    const summary = formatTimeSlotsSummary(cleanSlots);
+    const cleanSchedule = serializeCleanSchedule(task.schedule);
+    const summary = formatScheduleSummary(cleanSchedule);
     const nowStr = formatBeijingNow();
 
     const makeTextValue = (fieldMeta, str) => {
@@ -198,36 +221,32 @@ class BitableService {
       [this.fieldMap.summary.id]: makeTextValue(this.fieldMap.summary, summary),
       [this.fieldMap.slots_json.id]: makeTextValue(
         this.fieldMap.slots_json,
-        JSON.stringify(cleanSlots)
+        JSON.stringify(cleanSchedule)
       ),
       [this.fieldMap.updated_at.id]: makeTextValue(this.fieldMap.updated_at, nowStr),
     };
   }
 
   async saveTask(task) {
-    const cleanSlots = (task.time_slots || []).map((s, idx) => ({
-      id: s.id || `slot_${Date.now()}_${idx}`,
-      start_time: s.start_time,
-      end_time: s.end_time,
-      interval_minutes: Number(s.interval_minutes),
-    }));
-    const summary = formatTimeSlotsSummary(cleanSlots);
+    const cleanSchedule = serializeCleanSchedule(task.schedule);
+    const summary = formatScheduleSummary(cleanSchedule);
     const nowStr = formatBeijingNow();
 
     if (this.mode === 'local') {
       const list = await this.listTasks();
+      const hydrated = safeParseScheduleJson(JSON.stringify(cleanSchedule));
       if (task.id) {
         const updated = list.map((t) =>
           t.id === task.id
-            ? { ...task, time_slots: cleanSlots, summary, updated_at: nowStr }
+            ? { ...task, schedule: hydrated, summary, updated_at: nowStr }
             : t
         );
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updated));
         return task.id;
       } else {
-        const newId = `local_${Date.now()}`;
+        const newId = uid('local');
         const next = [
-          { ...task, id: newId, time_slots: cleanSlots, summary, updated_at: nowStr },
+          { ...task, id: newId, schedule: hydrated, summary, updated_at: nowStr },
           ...list,
         ];
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
@@ -235,20 +254,19 @@ class BitableService {
       }
     }
 
-    const fields = this._buildFeishuFieldsPayload({ ...task, time_slots: cleanSlots });
+    const fields = this._buildFeishuFieldsPayload({ ...task, schedule: cleanSchedule });
     if (task.id) {
       await this.table.setRecord(task.id, { fields });
       return task.id;
     } else {
-      const recordId = await this.table.addRecord({ fields });
-      return recordId;
+      return await this.table.addRecord({ fields });
     }
   }
 
   async toggleEnabled(recordId, enabled) {
+    const nowStr = formatBeijingNow();
     if (this.mode === 'local') {
       const list = await this.listTasks();
-      const nowStr = formatBeijingNow();
       const updated = list.map((t) =>
         t.id === recordId ? { ...t, enabled: Boolean(enabled), updated_at: nowStr } : t
       );
@@ -256,7 +274,6 @@ class BitableService {
       return;
     }
 
-    const nowStr = formatBeijingNow();
     await this.table.setRecord(recordId, {
       fields: {
         [this.fieldMap.enabled.id]: Boolean(enabled),
@@ -268,8 +285,10 @@ class BitableService {
   async deleteTask(recordId) {
     if (this.mode === 'local') {
       const list = await this.listTasks();
-      const filtered = list.filter((t) => t.id !== recordId);
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(filtered));
+      localStorage.setItem(
+        LOCAL_STORAGE_KEY,
+        JSON.stringify(list.filter((t) => t.id !== recordId))
+      );
       return;
     }
     await this.table.deleteRecord(recordId);
