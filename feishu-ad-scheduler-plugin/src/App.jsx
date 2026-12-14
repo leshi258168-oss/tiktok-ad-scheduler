@@ -18,8 +18,13 @@ import {
   Calendar,
   CalendarRange,
   Repeat,
+  Settings2,
 } from 'lucide-react';
-import { bitableService, REQUIRED_COLUMNS } from './services/bitableService.js';
+import {
+  bitableService,
+  DEFAULT_HIERARCHY_NAMES,
+  SYSTEM_COLUMNS,
+} from './services/bitableService.js';
 import {
   addDays,
   buildExportPayload,
@@ -31,6 +36,7 @@ import {
 import ComboInput from './components/ComboInput.jsx';
 import TimelineBar from './components/TimelineBar.jsx';
 import SlotsGroupEditor from './components/SlotsGroupEditor.jsx';
+import FieldConfigModal from './components/FieldConfigModal.jsx';
 
 function makeEmptySlot(start = '07:00', end = '10:00', interval = 10) {
   return {
@@ -63,9 +69,7 @@ function makeEmptyDateRange(existingRanges = []) {
       .filter(Boolean)
       .sort();
     const maxEnd = sortedEnds[sortedEnds.length - 1];
-    if (maxEnd) {
-      start = addDays(maxEnd, 1);
-    }
+    if (maxEnd) start = addDays(maxEnd, 1);
   }
   return {
     id: uid('range'),
@@ -77,7 +81,11 @@ function makeEmptyDateRange(existingRanges = []) {
 
 export default function App() {
   const [mode, setMode] = useState('loading');
-  const [missingColumns, setMissingColumns] = useState([]);
+  const [missingSystemColumns, setMissingSystemColumns] = useState([]);
+  const [hierarchyFields, setHierarchyFields] = useState([]);
+  const [allTextFields, setAllTextFields] = useState([]);
+  const [isOwner, setIsOwner] = useState(false);
+
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -85,23 +93,17 @@ export default function App() {
 
   const [view, setView] = useState('list');
   const [showJsonModal, setShowJsonModal] = useState(false);
+  const [showFieldModal, setShowFieldModal] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
 
-  // 列表筛选
-  const [filterProduct, setFilterProduct] = useState('');
-  const [filterSite, setFilterSite] = useState('');
-  const [filterAdGroup, setFilterAdGroup] = useState('');
+  // 动态筛选：{ [field_id]: selectedVal }
+  const [filters, setFilters] = useState({});
   const [searchText, setSearchText] = useState('');
 
   // 表单状态
   const [editingId, setEditingId] = useState(null);
-  const [product, setProduct] = useState('');
-  const [site, setSite] = useState('');
-  const [adGroup, setAdGroup] = useState('');
-  const [item, setItem] = useState('');
+  const [formValues, setFormValues] = useState({});
   const [enabled, setEnabled] = useState(true);
-
-  // 执行日层级：daily | date_ranges
   const [scheduleType, setScheduleType] = useState('daily');
   const [dailySlots, setDailySlots] = useState([makeEmptySlot('07:00', '10:00', 10)]);
   const [dateRanges, setDateRanges] = useState([makeEmptyDateRange([])]);
@@ -111,9 +113,24 @@ export default function App() {
     setTimeout(() => setToast(null), 2600);
   };
 
-  const loadData = async () => {
+  const applySchemaState = (res) => {
+    setMissingSystemColumns(res.missingSystemColumns || []);
+    setHierarchyFields(res.hierarchyFields || []);
+    setAllTextFields(res.allTextFields || []);
+    setIsOwner(Boolean(res.isOwner));
+  };
+
+  const loadData = async (reloadMeta = false) => {
     setLoading(true);
     try {
+      if (reloadMeta) {
+        const meta = await bitableService.reloadSchema();
+        applySchemaState(meta);
+        if ((meta.missingSystemColumns || []).length > 0) {
+          setLoading(false);
+          return;
+        }
+      }
       const list = await bitableService.listTasks();
       setTasks(list);
     } catch (err) {
@@ -127,9 +144,9 @@ export default function App() {
     (async () => {
       const res = await bitableService.init();
       setMode(res.mode);
-      setMissingColumns(res.missingColumns || []);
-      if ((res.missingColumns || []).length === 0) {
-        await loadData();
+      applySchemaState(res);
+      if ((res.missingSystemColumns || []).length === 0) {
+        await loadData(false);
       } else {
         setLoading(false);
       }
@@ -139,103 +156,117 @@ export default function App() {
   const handleInitSchema = async () => {
     setSaving(true);
     try {
-      const missing = await bitableService.ensureSchema();
-      setMissingColumns(missing);
-      if (missing.length === 0) {
-        showToast('标准字段已自动创建完成');
-        await loadData();
-      } else {
-        showToast(`仍有字段未创建：${missing.join('、')}`, 'error');
+      const res = await bitableService.ensureSchema();
+      applySchemaState(res);
+      if ((res.missingSystemColumns || []).length === 0) {
+        showToast('标准字段已初始化完成');
+        await loadData(false);
       }
     } catch (err) {
-      showToast(`初始化字段失败：${err?.message || '请确认你有表格编辑权限'}`, 'error');
+      showToast(`初始化失败：${err?.message || '请确认你有表格编辑权限'}`, 'error');
     } finally {
       setSaving(false);
     }
   };
 
-  // 级联下拉联想选项
-  const productOptions = useMemo(() => tasks.map((t) => t.product), [tasks]);
-  const siteOptions = useMemo(() => {
-    const scoped = product ? tasks.filter((t) => t.product === product) : tasks;
-    return [...scoped.map((t) => t.site), ...tasks.map((t) => t.site)];
-  }, [tasks, product]);
-  const adGroupOptions = useMemo(() => {
-    const scoped = tasks.filter(
-      (t) => (!product || t.product === product) && (!site || t.site === site)
-    );
-    return [...scoped.map((t) => t.ad_group), ...tasks.map((t) => t.ad_group)];
-  }, [tasks, product, site]);
-  const itemOptions = useMemo(() => {
-    const scoped = tasks.filter(
-      (t) =>
-        (!product || t.product === product) &&
-        (!site || t.site === site) &&
-        (!adGroup || t.ad_group === adGroup)
-    );
-    return [...scoped.map((t) => t.item), ...tasks.map((t) => t.item)];
-  }, [tasks, product, site, adGroup]);
+  const handleSaveFieldConfig = async (items) => {
+    setSaving(true);
+    try {
+      const res = await bitableService.saveHierarchyConfig(items);
+      applySchemaState(res);
+      setFilters({});
+      setShowFieldModal(false);
+      await loadData(false);
+      showToast('字段配置已更新并同步至飞书表头');
+    } catch (err) {
+      showToast(`更新字段失败：${err?.message || '未知错误'}`, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
-  // 列表筛选
-  const filterProducts = useMemo(
-    () => Array.from(new Set(tasks.map((t) => t.product).filter(Boolean))),
-    [tasks]
-  );
-  const filterSites = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          tasks
-            .filter((t) => !filterProduct || t.product === filterProduct)
-            .map((t) => t.site)
-            .filter(Boolean)
-        )
-      ),
-    [tasks, filterProduct]
-  );
-  const filterAdGroups = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          tasks
-            .filter(
-              (t) =>
-                (!filterProduct || t.product === filterProduct) &&
-                (!filterSite || t.site === filterSite)
-            )
-            .map((t) => t.ad_group)
-            .filter(Boolean)
-        )
-      ),
-    [tasks, filterProduct, filterSite]
+  // 列表顶部用于下拉筛选的层级（除最后一级叶节点外的上级层级；若只有1级则显示该级）
+  const filterFields = useMemo(() => {
+    if (hierarchyFields.length <= 1) return hierarchyFields;
+    return hierarchyFields.slice(0, hierarchyFields.length - 1);
+  }, [hierarchyFields]);
+
+  const getFilterOptionsFor = (fieldIndex) => {
+    const field = filterFields[fieldIndex];
+    if (!field) return [];
+    const scoped = tasks.filter((t) => {
+      for (let i = 0; i < fieldIndex; i++) {
+        const pf = filterFields[i];
+        const fVal = filters[pf.field_id];
+        if (fVal && t.hierarchy_values?.[pf.field_id] !== fVal) return false;
+      }
+      return true;
+    });
+    return Array.from(
+      new Set(scoped.map((t) => t.hierarchy_values?.[field.field_id]).filter(Boolean))
+    );
+  };
+
+  const setFilterAt = (fieldIndex, value) => {
+    setFilters((prev) => {
+      const next = { ...prev, [filterFields[fieldIndex].field_id]: value };
+      for (let i = fieldIndex + 1; i < filterFields.length; i++) {
+        next[filterFields[i].field_id] = '';
+      }
+      return next;
+    });
+  };
+
+  const hasActiveFilter = useMemo(
+    () => Boolean(searchText.trim()) || Object.values(filters).some(Boolean),
+    [filters, searchText]
   );
 
-  const hasActiveFilter = Boolean(filterProduct || filterSite || filterAdGroup || searchText);
   const resetFilters = () => {
-    setFilterProduct('');
-    setFilterSite('');
-    setFilterAdGroup('');
+    setFilters({});
     setSearchText('');
   };
 
   const filteredTasks = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return tasks.filter((t) => {
-      if (filterProduct && t.product !== filterProduct) return false;
-      if (filterSite && t.site !== filterSite) return false;
-      if (filterAdGroup && t.ad_group !== filterAdGroup) return false;
+      for (const f of filterFields) {
+        const fVal = filters[f.field_id];
+        if (fVal && t.hierarchy_values?.[f.field_id] !== fVal) return false;
+      }
       if (q) {
-        const hay = `${t.product} ${t.site} ${t.ad_group} ${t.item}`.toLowerCase();
+        const hay = hierarchyFields
+          .map((hf) => t.hierarchy_values?.[hf.field_id] || '')
+          .join(' ')
+          .toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, filterProduct, filterSite, filterAdGroup, searchText]);
+  }, [tasks, filters, filterFields, hierarchyFields, searchText]);
 
   const enabledCount = useMemo(
     () => filteredTasks.filter((t) => t.enabled).length,
     [filteredTasks]
   );
+
+  // 编辑页级联联想选项
+  const getFormOptionsFor = (fieldIndex) => {
+    const field = hierarchyFields[fieldIndex];
+    if (!field) return [];
+    const scoped = tasks.filter((t) => {
+      for (let i = 0; i < fieldIndex; i++) {
+        const pf = hierarchyFields[i];
+        const cur = (formValues[pf.field_id] || '').trim();
+        if (cur && t.hierarchy_values?.[pf.field_id] !== cur) return false;
+      }
+      return true;
+    });
+    return [
+      ...scoped.map((t) => t.hierarchy_values?.[field.field_id]),
+      ...tasks.map((t) => t.hierarchy_values?.[field.field_id]),
+    ];
+  };
 
   const currentSchedule = useMemo(
     () =>
@@ -247,30 +278,29 @@ export default function App() {
 
   const validation = useMemo(() => validateScheduleConfig(currentSchedule), [currentSchedule]);
 
+  // 动态层级组合查重
   const duplicateTask = useMemo(() => {
-    const p = product.trim();
-    const s = site.trim();
-    const a = adGroup.trim();
-    const i = item.trim();
-    if (!p || !s || !a || !i) return null;
+    if (hierarchyFields.length === 0) return null;
+    const allFilled = hierarchyFields.every((f) => (formValues[f.field_id] || '').trim());
+    if (!allFilled) return null;
     return (
       tasks.find(
         (t) =>
           t.id !== editingId &&
-          t.product === p &&
-          t.site === s &&
-          t.ad_group === a &&
-          t.item === i
+          hierarchyFields.every(
+            (f) => (t.hierarchy_values?.[f.field_id] || '') === (formValues[f.field_id] || '').trim()
+          )
       ) || null
     );
-  }, [tasks, editingId, product, site, adGroup, item]);
+  }, [tasks, editingId, hierarchyFields, formValues]);
 
   const openCreateForm = () => {
     setEditingId(null);
-    setProduct(filterProduct || '');
-    setSite(filterSite || '');
-    setAdGroup(filterAdGroup || '');
-    setItem('');
+    const initialVals = {};
+    hierarchyFields.forEach((f) => {
+      initialVals[f.field_id] = filters[f.field_id] || '';
+    });
+    setFormValues(initialVals);
     setEnabled(true);
     setScheduleType('daily');
     setDailySlots([makeEmptySlot('07:00', '10:00', 10)]);
@@ -280,10 +310,12 @@ export default function App() {
 
   const openEditForm = (task, asCopy = false) => {
     setEditingId(asCopy ? null : task.id);
-    setProduct(task.product || '');
-    setSite(task.site || '');
-    setAdGroup(task.ad_group || '');
-    setItem(asCopy ? '' : task.item || '');
+    const initialVals = {};
+    hierarchyFields.forEach((f, idx) => {
+      const isLast = idx === hierarchyFields.length - 1;
+      initialVals[f.field_id] = asCopy && isLast ? '' : task.hierarchy_values?.[f.field_id] || '';
+    });
+    setFormValues(initialVals);
     setEnabled(task.enabled ?? true);
 
     const sch = task.schedule || { schedule_type: 'daily', time_slots: [] };
@@ -313,28 +345,21 @@ export default function App() {
     setView('form');
   };
 
-  // 日期段操作
-  const addDateRange = () => {
-    setDateRanges((prev) => [...prev, makeEmptyDateRange(prev)]);
-  };
-
-  const updateDateRange = (rangeId, patch) => {
+  const addDateRange = () => setDateRanges((prev) => [...prev, makeEmptyDateRange(prev)]);
+  const updateDateRange = (rangeId, patch) =>
     setDateRanges((prev) => prev.map((r) => (r.id === rangeId ? { ...r, ...patch } : r)));
-  };
-
-  const removeDateRange = (rangeId) => {
+  const removeDateRange = (rangeId) =>
     setDateRanges((prev) => prev.filter((r) => r.id !== rangeId));
-  };
 
-  const addRangeSlot = (rangeId) => {
+  const addRangeSlot = (rangeId) =>
     setDateRanges((prev) =>
       prev.map((r) =>
-        r.id === rangeId ? { ...r, time_slots: [...r.time_slots, makeNextSlotFrom(r.time_slots)] } : r
+        r.id === rangeId
+          ? { ...r, time_slots: [...r.time_slots, makeNextSlotFrom(r.time_slots)] }
+          : r
       )
     );
-  };
-
-  const updateRangeSlot = (rangeId, slotId, patch) => {
+  const updateRangeSlot = (rangeId, slotId, patch) =>
     setDateRanges((prev) =>
       prev.map((r) =>
         r.id === rangeId
@@ -345,26 +370,22 @@ export default function App() {
           : r
       )
     );
-  };
-
-  const removeRangeSlot = (rangeId, slotId) => {
+  const removeRangeSlot = (rangeId, slotId) =>
     setDateRanges((prev) =>
       prev.map((r) =>
-        r.id === rangeId
-          ? { ...r, time_slots: r.time_slots.filter((s) => s.id !== slotId) }
-          : r
+        r.id === rangeId ? { ...r, time_slots: r.time_slots.filter((s) => s.id !== slotId) } : r
       )
     );
-  };
 
   const handleSave = async (e) => {
     e.preventDefault();
-    if (!product.trim() || !site.trim() || !adGroup.trim() || !item.trim()) {
-      showToast('请完整填写 产品、站点、广告组、商品 四个层级', 'error');
+    const missingField = hierarchyFields.find((f) => !(formValues[f.field_id] || '').trim());
+    if (missingField) {
+      showToast(`请填写「${missingField.name}」`, 'error');
       return;
     }
     if (duplicateTask) {
-      showToast('该四级商品已存在任务，请直接编辑原记录避免重复', 'error');
+      showToast('该层级组合已存在任务，请直接编辑原记录避免重复', 'error');
       return;
     }
     if (!validation.valid) {
@@ -372,18 +393,20 @@ export default function App() {
       return;
     }
 
+    const cleanHierarchyValues = {};
+    hierarchyFields.forEach((f) => {
+      cleanHierarchyValues[f.field_id] = (formValues[f.field_id] || '').trim();
+    });
+
     setSaving(true);
     try {
       await bitableService.saveTask({
         id: editingId,
-        product: product.trim(),
-        site: site.trim(),
-        ad_group: adGroup.trim(),
-        item: item.trim(),
+        hierarchy_values: cleanHierarchyValues,
         enabled,
         schedule: validation.normalized,
       });
-      await loadData();
+      await loadData(false);
       setView('list');
       showToast(editingId ? '已更新并同步至飞书表格' : '已新增并同步至飞书表格');
     } catch (err) {
@@ -405,7 +428,11 @@ export default function App() {
   };
 
   const handleDelete = async (task) => {
-    if (!window.confirm(`确认删除「${task.product} / ${task.item}」的定时编排？`)) return;
+    const label = hierarchyFields
+      .map((f) => task.hierarchy_values?.[f.field_id])
+      .filter(Boolean)
+      .join(' / ');
+    if (!window.confirm(`确认删除「${label}」的定时编排？`)) return;
     try {
       await bitableService.deleteTask(task.id);
       setTasks((prev) => prev.filter((t) => t.id !== task.id));
@@ -416,8 +443,8 @@ export default function App() {
   };
 
   const exportJsonText = useMemo(
-    () => JSON.stringify(buildExportPayload(tasks), null, 2),
-    [tasks]
+    () => JSON.stringify(buildExportPayload(tasks, hierarchyFields), null, 2),
+    [tasks, hierarchyFields]
   );
 
   const handleCopyJson = async () => {
@@ -429,6 +456,11 @@ export default function App() {
       showToast('复制失败，请手动全选复制', 'error');
     }
   };
+
+  const searchPlaceholder = useMemo(() => {
+    const names = hierarchyFields.map((f) => f.name).join(' / ');
+    return names ? `检索 ${names}...` : '检索任务...';
+  }, [hierarchyFields]);
 
   return (
     <div className="app-shell">
@@ -463,6 +495,16 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
+          {isOwner && missingSystemColumns.length === 0 && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="字段编排管理（仅创建者可见）"
+              onClick={() => setShowFieldModal(true)}
+            >
+              <Settings2 size={15} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -474,8 +516,8 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            title="刷新同步"
-            onClick={loadData}
+            title="刷新同步（含表头列名）"
+            onClick={() => loadData(true)}
             disabled={loading}
           >
             <RefreshCw size={15} className={loading ? 'spin' : ''} />
@@ -490,21 +532,20 @@ export default function App() {
         </div>
       )}
 
-      {missingColumns.length > 0 ? (
+      {missingSystemColumns.length > 0 ? (
         <main className="main-content">
           <div className="init-card">
             <div className="init-icon">
               <Database size={22} />
             </div>
             <h2>初始化飞书数据表字段</h2>
-            <p className="muted">当前数据表缺少以下标准列，点击下方按钮即可自动创建：</p>
+            <p className="muted">
+              将自动补齐系统必需列（业务层级列初始化后可由创建者随时自由改名或增删）：
+            </p>
             <div className="col-tags">
-              {REQUIRED_COLUMNS.map((c) => (
-                <span
-                  key={c.key}
-                  className={`col-tag ${missingColumns.includes(c.name) ? 'is-missing' : 'is-ok'}`}
-                >
-                  {c.name}
+              {[...DEFAULT_HIERARCHY_NAMES, ...SYSTEM_COLUMNS.map((c) => c.name)].map((name) => (
+                <span key={name} className="col-tag is-missing">
+                  {name}
                 </span>
               ))}
             </div>
@@ -547,7 +588,7 @@ export default function App() {
               <Search size={14} />
               <input
                 type="text"
-                placeholder="检索产品、站点、广告组或商品..."
+                placeholder={searchPlaceholder}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
               />
@@ -558,56 +599,31 @@ export default function App() {
               )}
             </div>
 
-            <div className="filter-row">
-              <div className="select-wrap">
-                <select
-                  className={filterProduct ? 'has-val' : ''}
-                  value={filterProduct}
-                  onChange={(e) => {
-                    setFilterProduct(e.target.value);
-                    setFilterSite('');
-                    setFilterAdGroup('');
-                  }}
-                >
-                  <option value="">全部产品</option>
-                  {filterProducts.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
+            {filterFields.length > 0 && (
+              <div className="filter-row">
+                {filterFields.map((f, idx) => (
+                  <div key={f.field_id} className="select-wrap">
+                    <select
+                      className={filters[f.field_id] ? 'has-val' : ''}
+                      value={filters[f.field_id] || ''}
+                      onChange={(e) => setFilterAt(idx, e.target.value)}
+                    >
+                      <option value="">全部{f.name}</option>
+                      {getFilterOptionsFor(idx).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+                {hasActiveFilter && (
+                  <button type="button" className="reset-btn" onClick={resetFilters} title="清空筛选">
+                    <RotateCcw size={13} />
+                  </button>
+                )}
               </div>
-              <div className="select-wrap">
-                <select
-                  className={filterSite ? 'has-val' : ''}
-                  value={filterSite}
-                  onChange={(e) => {
-                    setFilterSite(e.target.value);
-                    setFilterAdGroup('');
-                  }}
-                >
-                  <option value="">全部站点</option>
-                  {filterSites.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="select-wrap">
-                <select
-                  className={filterAdGroup ? 'has-val' : ''}
-                  value={filterAdGroup}
-                  onChange={(e) => setFilterAdGroup(e.target.value)}
-                >
-                  <option value="">全部广告组</option>
-                  {filterAdGroups.map((a) => (
-                    <option key={a} value={a}>{a}</option>
-                  ))}
-                </select>
-              </div>
-              {hasActiveFilter && (
-                <button type="button" className="reset-btn" onClick={resetFilters} title="清空筛选">
-                  <RotateCcw size={13} />
-                </button>
-              )}
-            </div>
+            )}
           </div>
 
           {loading ? (
@@ -631,6 +647,12 @@ export default function App() {
               {filteredTasks.map((task) => {
                 const sch = task.schedule || { schedule_type: 'daily', time_slots: [] };
                 const isDateRanges = sch.schedule_type === 'date_ranges';
+                const lastField = hierarchyFields[hierarchyFields.length - 1];
+                const parentFields = hierarchyFields.slice(0, Math.max(hierarchyFields.length - 1, 0));
+                const mainTitle = lastField
+                  ? task.hierarchy_values?.[lastField.field_id] || '未命名'
+                  : '未命名';
+
                 return (
                   <article key={task.id} className={`task-card ${!task.enabled ? 'is-disabled' : ''}`}>
                     <div className="task-accent" />
@@ -638,7 +660,7 @@ export default function App() {
                       <div className="task-card-head">
                         <div className="task-head-left">
                           <div className="task-title-line">
-                            <span className="task-item-title">{task.item}</span>
+                            <span className="task-item-title">{mainTitle}</span>
                             <span className={`mode-chip ${isDateRanges ? 'is-range' : 'is-daily'}`}>
                               {isDateRanges ? (
                                 <>
@@ -651,13 +673,18 @@ export default function App() {
                               )}
                             </span>
                           </div>
-                          <div className="task-path">
-                            <span className="path-chip">{task.product}</span>
-                            <span className="path-sep">/</span>
-                            <span className="path-chip">{task.site}</span>
-                            <span className="path-sep">/</span>
-                            <span className="path-text">{task.ad_group}</span>
-                          </div>
+                          {parentFields.length > 0 && (
+                            <div className="task-path">
+                              {parentFields.map((pf, idx) => (
+                                <React.Fragment key={pf.field_id}>
+                                  {idx > 0 && <span className="path-sep">/</span>}
+                                  <span className="path-chip" title={pf.name}>
+                                    {task.hierarchy_values?.[pf.field_id] || '—'}
+                                  </span>
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )}
                         </div>
                         <label className="switch">
                           <input
@@ -723,7 +750,6 @@ export default function App() {
                             type="button"
                             className="text-btn"
                             onClick={() => openEditForm(task, true)}
-                            title="复制规则到新商品"
                           >
                             <Copy size={13} /> 复制
                           </button>
@@ -738,7 +764,6 @@ export default function App() {
                             type="button"
                             className="text-btn is-danger"
                             onClick={() => handleDelete(task)}
-                            title="删除"
                           >
                             <Trash2 size={13} />
                           </button>
@@ -754,14 +779,13 @@ export default function App() {
       ) : (
         <form className="editor-shell" onSubmit={handleSave}>
           <div className="main-content editor-scroll">
-            {/* Step 01: 投放对象层级 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
                   <span className="step-num">01</span>
                   <div>
                     <div className="section-title">投放对象层级</div>
-                    <div className="section-hint">下拉联想已有项，也支持直接输入新名称</div>
+                    <div className="section-hint">字段与飞书表实时绑定，下拉联想或直接输入新项</div>
                   </div>
                 </div>
                 <label className="status-toggle-chip">
@@ -778,48 +802,26 @@ export default function App() {
               </div>
 
               <div className="grid-2">
-                <ComboInput
-                  label="产品"
-                  required
-                  value={product}
-                  onChange={setProduct}
-                  options={productOptions}
-                  placeholder="选择或输入产品"
-                />
-                <ComboInput
-                  label="站点"
-                  required
-                  value={site}
-                  onChange={setSite}
-                  options={siteOptions}
-                  placeholder="如 美国 / US / UK"
-                />
-              </div>
-
-              <div className="grid-2">
-                <ComboInput
-                  label="广告组"
-                  required
-                  value={adGroup}
-                  onChange={setAdGroup}
-                  options={adGroupOptions}
-                  placeholder="选择或输入广告组"
-                />
-                <ComboInput
-                  label="商品"
-                  required
-                  value={item}
-                  onChange={setItem}
-                  options={itemOptions}
-                  placeholder="SKU 或商品标识"
-                />
+                {hierarchyFields.map((hf, idx) => (
+                  <ComboInput
+                    key={hf.field_id}
+                    label={hf.name}
+                    required
+                    value={formValues[hf.field_id] || ''}
+                    onChange={(val) =>
+                      setFormValues((prev) => ({ ...prev, [hf.field_id]: val }))
+                    }
+                    options={getFormOptionsFor(idx)}
+                    placeholder={`选择或输入${hf.name}`}
+                  />
+                ))}
               </div>
 
               {duplicateTask && (
                 <div className="inline-alert is-warn">
                   <AlertCircle size={14} />
                   <span>
-                    该四级商品已存在记录。
+                    该层级组合已存在记录。
                     <button
                       type="button"
                       className="inline-link"
@@ -832,7 +834,6 @@ export default function App() {
               )}
             </section>
 
-            {/* Step 02: 执行日层级 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
@@ -863,9 +864,7 @@ export default function App() {
                   className={`day-mode-btn ${scheduleType === 'date_ranges' ? 'is-active' : ''}`}
                   onClick={() => {
                     setScheduleType('date_ranges');
-                    if (dateRanges.length === 0) {
-                      setDateRanges([makeEmptyDateRange([])]);
-                    }
+                    if (dateRanges.length === 0) setDateRanges([makeEmptyDateRange([])]);
                   }}
                 >
                   <CalendarRange size={14} />
@@ -877,7 +876,6 @@ export default function App() {
               </div>
             </section>
 
-            {/* Step 03: 时段与频率层级 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
@@ -1011,6 +1009,16 @@ export default function App() {
             </button>
           </footer>
         </form>
+      )}
+
+      {showFieldModal && (
+        <FieldConfigModal
+          hierarchyFields={hierarchyFields}
+          allTextFields={allTextFields}
+          saving={saving}
+          onSave={handleSaveFieldConfig}
+          onClose={() => setShowFieldModal(false)}
+        />
       )}
 
       {showJsonModal && (

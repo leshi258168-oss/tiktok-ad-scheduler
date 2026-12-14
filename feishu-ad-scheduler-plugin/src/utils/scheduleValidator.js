@@ -386,12 +386,16 @@ export function formatBeijingNow() {
   return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
 }
 
-export function buildExportPayload(tasks) {
+export function buildExportPayload(tasks, hierarchyFields = []) {
   return {
-    schema_version: '2.0.0',
+    schema_version: '2.1.0',
     timezone: TIMEZONE,
     boundary_rule: BOUNDARY_RULE,
     exported_at: formatBeijingNow(),
+    hierarchy_schema: hierarchyFields.map((f) => ({
+      field_id: f.field_id,
+      name: f.name,
+    })),
     tasks: tasks.map((t) => {
       const sch = t.schedule || { schedule_type: 'daily', time_slots: [] };
       const schedulePayload =
@@ -417,15 +421,15 @@ export function buildExportPayload(tasks) {
               })),
             };
 
+      const hierarchy = {};
+      hierarchyFields.forEach((f) => {
+        hierarchy[f.name] = (t.hierarchy_values && t.hierarchy_values[f.field_id]) || '';
+      });
+
       return {
         record_id: t.id,
         enabled: Boolean(t.enabled),
-        hierarchy: {
-          product: t.product,
-          site: t.site,
-          ad_group: t.ad_group,
-          item: t.item,
-        },
+        hierarchy,
         schedule: schedulePayload,
         updated_at: t.updated_at || '',
       };
