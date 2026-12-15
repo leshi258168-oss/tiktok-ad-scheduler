@@ -5,20 +5,41 @@ import {
   safeParseScheduleJson,
   uid,
 } from '../utils/scheduleValidator.js';
+import {
+  formatRuleSetSummary,
+  makeGmvMaxTemplate,
+  safeParseRuleConfigJson,
+  validateRuleSet,
+} from '../utils/ruleValidator.js';
 
 export const SYSTEM_COLUMNS = [
   { key: 'enabled', name: '启用状态', type: FieldType.Checkbox },
   { key: 'summary', name: '时段可读摘要', type: FieldType.Text },
   { key: 'slots_json', name: '时段配置JSON', type: FieldType.Text },
   { key: 'updated_at', name: '更新时间', type: FieldType.Text },
+  { key: 'rule_set_id', name: '关联规则ID', type: FieldType.Text, optionalInit: true },
+  { key: 'rule_set_name', name: '关联规则名称', type: FieldType.Text, optionalInit: true },
+];
+
+export const RULE_TABLE_COLUMNS = [
+  { key: 'rule_set_id', name: '规则ID', type: FieldType.Text },
+  { key: 'name', name: '规则名称', type: FieldType.Text },
+  { key: 'category', name: '规则类型', type: FieldType.Text },
+  { key: 'enabled', name: '启用状态', type: FieldType.Checkbox },
+  { key: 'summary', name: '规则可读摘要', type: FieldType.Text },
+  { key: 'config_json', name: '规则配置JSON', type: FieldType.Text },
+  { key: 'updated_at', name: '更新时间', type: FieldType.Text },
 ];
 
 export const DEFAULT_HIERARCHY_NAMES = ['广告户', '站点', '广告组', '商品'];
+const TASK_TABLE_PREFERRED_NAME = '定时编排';
+const RULE_TABLE_NAME = '规则引擎';
 const CONFIG_TABLE_NAME = '_编排配置';
 const CONFIG_KEY_PREFIX = 'schema_v1_';
 
-const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v4';
-const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v4';
+const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v5';
+const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v5';
+const LOCAL_RULES_KEY = 'feishu_ad_scheduler_rules_v5';
 
 const DEMO_CONFIG = {
   owner_user_id: 'local_owner',
@@ -30,6 +51,21 @@ const DEMO_CONFIG = {
   ],
 };
 
+function makeDemoRuleRecord() {
+  const tpl = makeGmvMaxTemplate();
+  const v = validateRuleSet({ ...tpl, rule_set_id: 'rul_gmv_v32' });
+  return {
+    id: 'demo_rule_01',
+    rule_set_id: 'rul_gmv_v32',
+    name: tpl.name,
+    category: tpl.category,
+    enabled: true,
+    config: safeParseRuleConfigJson(JSON.stringify(v.normalized), tpl.name, tpl.category, 'rul_gmv_v32'),
+    summary: formatRuleSetSummary(v.normalized),
+    updated_at: '2026-12-15 10:00:00',
+  };
+}
+
 const DEMO_SEED_TASKS = [
   {
     id: 'demo_rec_01',
@@ -39,6 +75,8 @@ const DEMO_SEED_TASKS = [
       fld_demo_3: '链接1-26.8.31',
       fld_demo_4: 'SKU-10086',
     },
+    rule_set_id: 'rul_gmv_v32',
+    rule_set_name: 'GMV Max-美国排除策略 v3.2',
     enabled: true,
     schedule: {
       schedule_type: 'daily',
@@ -49,7 +87,7 @@ const DEMO_SEED_TASKS = [
       date_ranges: [],
     },
     summary: '[每天] 07:00-10:00(10m) | 12:00-14:00(20m)',
-    updated_at: '2026-12-14 09:30:00',
+    updated_at: '2026-12-15 10:05:00',
   },
 ];
 
@@ -108,13 +146,15 @@ function serializeCleanSchedule(schedule) {
 class BitableService {
   constructor() {
     this.mode = 'unknown';
-    this.table = null;
-    this.tableId = '';
+    this.taskTable = null;
+    this.taskTableId = '';
+    this.ruleTable = null;
     this.currentUserId = '';
     this.ownerUserId = '';
-    this.systemFieldMap = {}; // key -> FieldMeta
-    this.hierarchyFields = []; // [{ field_id, name, type }]
-    this.allTextFields = []; // 当前表中所有可选的非系统文本列
+    this.systemFieldMap = {};
+    this.ruleFieldMap = {};
+    this.hierarchyFields = [];
+    this.allTextFields = [];
   }
 
   isOwner() {
@@ -123,32 +163,67 @@ class BitableService {
     return Boolean(this.currentUserId && this.currentUserId === this.ownerUserId);
   }
 
+  async _findTableByName(targetName) {
+    const tables = await bitable.base.getTableList();
+    for (const t of tables) {
+      const name = (await t.getName())?.trim();
+      if (name === targetName) return t;
+    }
+    return null;
+  }
+
+  async _resolveTables() {
+    const tables = await bitable.base.getTableList();
+    let taskTbl = null;
+    let ruleTbl = null;
+    let firstOther = null;
+
+    for (const t of tables) {
+      const name = (await t.getName())?.trim();
+      if (name === TASK_TABLE_PREFERRED_NAME) {
+        taskTbl = t;
+      } else if (name === RULE_TABLE_NAME) {
+        ruleTbl = t;
+      } else if (name !== CONFIG_TABLE_NAME && !firstOther) {
+        firstOther = t;
+      }
+    }
+
+    this.taskTable = taskTbl || firstOther || (await bitable.base.getActiveTable());
+    this.taskTableId = this.taskTable?.id || 'default';
+    this.ruleTable = ruleTbl;
+  }
+
   async init() {
     try {
-      const table = await withTimeout(bitable.base.getActiveTable(), 2500);
-      if (table) {
+      const active = await withTimeout(bitable.base.getActiveTable(), 2500);
+      if (active) {
         this.mode = 'feishu';
-        this.table = table;
-        this.tableId = table.id || (await bitable.base.getSelection())?.tableId || 'default';
         try {
           this.currentUserId = (await bitable.bridge.getUserId()) || '';
         } catch {
           this.currentUserId = '';
         }
-        const status = await this.reloadSchema();
+        await this._resolveTables();
+        const taskSchema = await this.reloadTaskSchema();
+        const ruleSchema = await this.reloadRuleSchema();
         return {
           mode: 'feishu',
-          ...status,
+          ...taskSchema,
+          ...ruleSchema,
         };
       }
     } catch {
-      // 非飞书环境降级为本地演示
+      // 降级本地预览模式
     }
 
     this.mode = 'local';
     this.currentUserId = 'local_owner';
     if (!localStorage.getItem(LOCAL_CONFIG_KEY)) {
       localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(DEMO_CONFIG));
+    }
+    if (!localStorage.getItem(LOCAL_RULES_KEY)) {
+      localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify([makeDemoRuleRecord()]));
     }
     if (!localStorage.getItem(LOCAL_TASKS_KEY)) {
       localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(DEMO_SEED_TASKS));
@@ -160,24 +235,18 @@ class BitableService {
     return {
       mode: 'local',
       missingSystemColumns: [],
+      missingRuleColumns: [],
+      hasRuleTable: true,
       hierarchyFields: this.hierarchyFields,
       allTextFields: this.allTextFields,
       isOwner: true,
-      currentUserId: this.currentUserId,
-      ownerUserId: this.ownerUserId,
     };
   }
 
   async _getOrCreateConfigTable(createIfMissing = false) {
-    const tables = await bitable.base.getTableList();
-    for (const t of tables) {
-      const name = await t.getName();
-      if (name === CONFIG_TABLE_NAME) {
-        return t;
-      }
-    }
+    const existing = await this._findTableByName(CONFIG_TABLE_NAME);
+    if (existing) return existing;
     if (!createIfMissing) return null;
-
     const { tableId } = await bitable.base.addTable({
       name: CONFIG_TABLE_NAME,
       fields: [
@@ -197,11 +266,10 @@ class BitableService {
       const valField = metas.find((m) => m.name === '配置值') || metas[1];
       if (!keyField || !valField) return null;
 
-      const configKey = `${CONFIG_KEY_PREFIX}${this.tableId}`;
+      const configKey = `${CONFIG_KEY_PREFIX}${this.taskTableId}`;
       const res = await cfgTable.getRecords({ pageSize: 200 });
       for (const rec of res?.records || []) {
-        const k = extractText(rec.fields?.[keyField.id]);
-        if (k === configKey) {
+        if (extractText(rec.fields?.[keyField.id]) === configKey) {
           const raw = extractText(rec.fields?.[valField.id]);
           if (raw) return JSON.parse(raw);
         }
@@ -226,7 +294,7 @@ class BitableService {
       valField = { id: newId, type: FieldType.Text, name: '配置值' };
     }
 
-    const configKey = `${CONFIG_KEY_PREFIX}${this.tableId}`;
+    const configKey = `${CONFIG_KEY_PREFIX}${this.taskTableId}`;
     const serialized = JSON.stringify(configObj);
     const res = await cfgTable.getRecords({ pageSize: 200 });
     let existingRecordId = null;
@@ -249,7 +317,7 @@ class BitableService {
     }
   }
 
-  async reloadSchema() {
+  async reloadTaskSchema() {
     if (this.mode === 'local') {
       const cfg = JSON.parse(localStorage.getItem(LOCAL_CONFIG_KEY) || '{}');
       this.hierarchyFields = cfg.hierarchy_fields || DEMO_CONFIG.hierarchy_fields;
@@ -259,12 +327,11 @@ class BitableService {
         hierarchyFields: this.hierarchyFields,
         allTextFields: this.allTextFields,
         isOwner: true,
-        currentUserId: this.currentUserId,
-        ownerUserId: this.ownerUserId,
       };
     }
 
-    const fieldMetaList = await this.table.getFieldMetaList();
+    await this._resolveTables();
+    const fieldMetaList = await this.taskTable.getFieldMetaList();
     const byName = new Map(fieldMetaList.map((f) => [f.name.trim(), f]));
     const byId = new Map(fieldMetaList.map((f) => [f.id, f]));
 
@@ -277,12 +344,26 @@ class BitableService {
       if (found) {
         this.systemFieldMap[col.key] = found;
         systemFieldIds.add(found.id);
-      } else {
+      } else if (!col.optionalInit) {
         missingSystemColumns.push(col.name);
       }
     }
 
-    // 所有可用于层级编排的非系统列（文本 / 单选等）
+    // 若已存在核心系统列但缺少新增的「关联规则ID / 关联规则名称」，静默自动补齐
+    if (missingSystemColumns.length === 0) {
+      for (const col of SYSTEM_COLUMNS.filter((c) => c.optionalInit)) {
+        if (!this.systemFieldMap[col.key]) {
+          try {
+            const newId = await this.taskTable.addField({ type: col.type, name: col.name });
+            this.systemFieldMap[col.key] = { id: newId, name: col.name, type: col.type };
+            systemFieldIds.add(newId);
+          } catch {
+            // 仅只读权限时忽略
+          }
+        }
+      }
+    }
+
     const candidateFields = fieldMetaList.filter(
       (f) =>
         !systemFieldIds.has(f.id) &&
@@ -295,25 +376,18 @@ class BitableService {
       isPrimary: Boolean(f.isPrimary),
     }));
 
-    // 读取已保存的 _编排配置
     const saved = await this._readSavedConfig();
     if (saved) {
       this.ownerUserId = saved.owner_user_id || this.currentUserId;
-      // 按 field_id 实时映射飞书多维表格当前的列名（改名绝不掉线！）
       const resolved = [];
       for (const item of saved.hierarchy_fields || []) {
         const liveMeta = byId.get(item.field_id);
         if (liveMeta && !systemFieldIds.has(liveMeta.id)) {
-          resolved.push({
-            field_id: liveMeta.id,
-            name: liveMeta.name,
-            type: liveMeta.type,
-          });
+          resolved.push({ field_id: liveMeta.id, name: liveMeta.name, type: liveMeta.type });
         }
       }
       this.hierarchyFields = resolved;
     } else {
-      // 首次运行：自动识别表中已有的非系统列（排除默认空索引列「文本」），无缝兼容你已改名的「广告户」列
       const nonPrimary = candidateFields.filter((f) => !(f.isPrimary && f.name === '文本'));
       const autoList = (nonPrimary.length > 0 ? nonPrimary : candidateFields).map((f) => ({
         field_id: f.id,
@@ -330,7 +404,7 @@ class BitableService {
             hierarchy_fields: autoList.map((f) => ({ field_id: f.field_id })),
           });
         } catch {
-          // 忽略无权建配置表的情况
+          // ignore
         }
       }
     }
@@ -340,25 +414,50 @@ class BitableService {
       hierarchyFields: this.hierarchyFields,
       allTextFields: this.allTextFields,
       isOwner: this.isOwner(),
-      currentUserId: this.currentUserId,
-      ownerUserId: this.ownerUserId,
     };
   }
 
-  async ensureSchema() {
-    if (this.mode !== 'feishu' || !this.table) return await this.reloadSchema();
-    const fieldMetaList = await this.table.getFieldMetaList();
-    const byName = new Map(fieldMetaList.map((f) => [f.name.trim(), f]));
+  async reloadRuleSchema() {
+    if (this.mode === 'local') {
+      return { hasRuleTable: true, missingRuleColumns: [] };
+    }
+    this.ruleTable = await this._findTableByName(RULE_TABLE_NAME);
+    if (!this.ruleTable) {
+      this.ruleFieldMap = {};
+      return {
+        hasRuleTable: false,
+        missingRuleColumns: RULE_TABLE_COLUMNS.map((c) => c.name),
+      };
+    }
 
-    // 如果表里还没有业务层级列，自动创建默认 4 列
+    const metas = await this.ruleTable.getFieldMetaList();
+    const byName = new Map(metas.map((f) => [f.name.trim(), f]));
+    this.ruleFieldMap = {};
+    const missingRuleColumns = [];
+    for (const col of RULE_TABLE_COLUMNS) {
+      const found = byName.get(col.name);
+      if (found) {
+        this.ruleFieldMap[col.key] = found;
+      } else {
+        missingRuleColumns.push(col.name);
+      }
+    }
+    return { hasRuleTable: true, missingRuleColumns };
+  }
+
+  async ensureTaskSchema() {
+    if (this.mode !== 'feishu' || !this.taskTable) return await this.reloadTaskSchema();
+    const fieldMetaList = await this.taskTable.getFieldMetaList();
+    const byName = new Map(fieldMetaList.map((f) => [f.name.trim(), f]));
     const systemNames = new Set(SYSTEM_COLUMNS.map((c) => c.name));
     const existingBiz = fieldMetaList.filter(
       (f) => !systemNames.has(f.name.trim()) && !(f.isPrimary && f.name === '文本')
     );
+
     const createdBizIds = [];
     if (existingBiz.length === 0) {
       for (const name of DEFAULT_HIERARCHY_NAMES) {
-        const fid = await this.table.addField({ type: FieldType.Text, name });
+        const fid = await this.taskTable.addField({ type: FieldType.Text, name });
         createdBizIds.push({ field_id: fid });
       }
     } else {
@@ -367,7 +466,7 @@ class BitableService {
 
     for (const col of SYSTEM_COLUMNS) {
       if (!byName.has(col.name)) {
-        await this.table.addField({ type: col.type, name: col.name });
+        await this.taskTable.addField({ type: col.type, name: col.name });
       }
     }
 
@@ -376,14 +475,30 @@ class BitableService {
       owner_user_id: this.ownerUserId,
       hierarchy_fields: createdBizIds,
     });
-
-    return await this.reloadSchema();
+    return await this.reloadTaskSchema();
   }
 
-  /**
-   * 仅创建者可调用：保存新的层级字段配置（支持重命名同步回飞书表头、新增列、调序、增删绑定）
-   * items: [{ field_id: string | null, name: string }]
-   */
+  async ensureRuleSchema() {
+    if (this.mode !== 'feishu') return { hasRuleTable: true, missingRuleColumns: [] };
+    this.ruleTable = await this._findTableByName(RULE_TABLE_NAME);
+    if (!this.ruleTable) {
+      const { tableId } = await bitable.base.addTable({
+        name: RULE_TABLE_NAME,
+        fields: RULE_TABLE_COLUMNS.map((c) => ({ type: c.type, name: c.name })),
+      });
+      this.ruleTable = await bitable.base.getTableById(tableId);
+    } else {
+      const metas = await this.ruleTable.getFieldMetaList();
+      const byName = new Map(metas.map((f) => [f.name.trim(), f]));
+      for (const col of RULE_TABLE_COLUMNS) {
+        if (!byName.has(col.name)) {
+          await this.ruleTable.addField({ type: col.type, name: col.name });
+        }
+      }
+    }
+    return await this.reloadRuleSchema();
+  }
+
   async saveHierarchyConfig(items) {
     if (!this.isOwner()) {
       throw new Error('仅表格创建者可修改编排字段配置');
@@ -391,9 +506,7 @@ class BitableService {
     const cleanItems = items
       .map((it) => ({ ...it, name: (it.name || '').trim() }))
       .filter((it) => it.name);
-    if (cleanItems.length === 0) {
-      throw new Error('至少需要保留 1 个层级字段');
-    }
+    if (cleanItems.length === 0) throw new Error('至少需要保留 1 个层级字段');
 
     if (this.mode === 'local') {
       const nextFields = cleanItems.map((it) => ({
@@ -404,10 +517,10 @@ class BitableService {
         owner_user_id: this.ownerUserId || 'local_owner',
         hierarchy_fields: nextFields,
       });
-      return await this.reloadSchema();
+      return await this.reloadTaskSchema();
     }
 
-    const fieldMetaList = await this.table.getFieldMetaList();
+    const fieldMetaList = await this.taskTable.getFieldMetaList();
     const byId = new Map(fieldMetaList.map((f) => [f.id, f]));
     const finalRefs = [];
 
@@ -415,16 +528,15 @@ class BitableService {
       if (it.field_id && byId.has(it.field_id)) {
         const existing = byId.get(it.field_id);
         if (existing.name !== it.name) {
-          await this.table.setField(it.field_id, { name: it.name });
+          await this.taskTable.setField(it.field_id, { name: it.name });
         }
         finalRefs.push({ field_id: it.field_id });
       } else {
-        // 如果飞书表里已有同名列则直接复用，否则新建
         const sameName = fieldMetaList.find((f) => f.name.trim() === it.name);
         if (sameName) {
           finalRefs.push({ field_id: sameName.id });
         } else {
-          const newFieldId = await this.table.addField({
+          const newFieldId = await this.taskTable.addField({
             type: FieldType.Text,
             name: it.name,
           });
@@ -437,46 +549,46 @@ class BitableService {
       owner_user_id: this.ownerUserId || this.currentUserId,
       hierarchy_fields: finalRefs,
     });
-
-    return await this.reloadSchema();
+    return await this.reloadTaskSchema();
   }
+
+  // ==================== 定时编排 CRUD ====================
 
   async listTasks() {
     if (this.mode === 'local') {
       try {
-        const raw = localStorage.getItem(LOCAL_TASKS_KEY);
-        return raw ? JSON.parse(raw) : [];
+        return JSON.parse(localStorage.getItem(LOCAL_TASKS_KEY) || '[]');
       } catch {
         return [];
       }
     }
-
-    if (Object.keys(this.systemFieldMap).length < SYSTEM_COLUMNS.length) {
-      return [];
-    }
+    if (!this.systemFieldMap.slots_json) return [];
 
     const tasks = [];
     let pageToken = undefined;
     let hasMore = true;
 
     while (hasMore) {
-      const res = await this.table.getRecords({ pageSize: 500, pageToken });
-      const records = res?.records || [];
-      for (const rec of records) {
+      const res = await this.taskTable.getRecords({ pageSize: 500, pageToken });
+      for (const rec of res?.records || []) {
         const fields = rec.fields || {};
         const hierarchy_values = {};
         let hasAnyBiz = false;
-
         for (const hf of this.hierarchyFields) {
           const v = extractText(fields[hf.field_id]);
           hierarchy_values[hf.field_id] = v;
           if (v) hasAnyBiz = true;
         }
-
         const slotsRaw = extractText(fields[this.systemFieldMap.slots_json.id]);
         const summary = extractText(fields[this.systemFieldMap.summary.id]);
         const updated_at = extractText(fields[this.systemFieldMap.updated_at.id]);
         const enabledVal = fields[this.systemFieldMap.enabled.id];
+        const rule_set_id = this.systemFieldMap.rule_set_id
+          ? extractText(fields[this.systemFieldMap.rule_set_id.id])
+          : '';
+        const rule_set_name = this.systemFieldMap.rule_set_name
+          ? extractText(fields[this.systemFieldMap.rule_set_name.id])
+          : '';
 
         if (!hasAnyBiz && !slotsRaw) continue;
 
@@ -484,6 +596,8 @@ class BitableService {
         tasks.push({
           id: rec.recordId,
           hierarchy_values,
+          rule_set_id,
+          rule_set_name,
           enabled: Boolean(enabledVal),
           schedule,
           summary: summary || formatScheduleSummary(schedule),
@@ -493,38 +607,7 @@ class BitableService {
       hasMore = Boolean(res?.hasMore && res?.pageToken);
       pageToken = res?.pageToken;
     }
-
     return tasks;
-  }
-
-  _buildFeishuFieldsPayload(task) {
-    const cleanSchedule = serializeCleanSchedule(task.schedule);
-    const summary = formatScheduleSummary(cleanSchedule);
-    const nowStr = formatBeijingNow();
-
-    const makeVal = (fieldType, str) => {
-      if (fieldType === FieldType.Text) {
-        return [{ type: 'text', text: String(str ?? '') }];
-      }
-      return String(str ?? '');
-    };
-
-    const payload = {
-      [this.systemFieldMap.enabled.id]: Boolean(task.enabled),
-      [this.systemFieldMap.summary.id]: makeVal(this.systemFieldMap.summary.type, summary),
-      [this.systemFieldMap.slots_json.id]: makeVal(
-        this.systemFieldMap.slots_json.type,
-        JSON.stringify(cleanSchedule)
-      ),
-      [this.systemFieldMap.updated_at.id]: makeVal(this.systemFieldMap.updated_at.type, nowStr),
-    };
-
-    for (const hf of this.hierarchyFields) {
-      const rawVal = (task.hierarchy_values && task.hierarchy_values[hf.field_id]) || '';
-      payload[hf.field_id] = makeVal(hf.type, rawVal);
-    }
-
-    return payload;
   }
 
   async saveTask(task) {
@@ -545,36 +628,62 @@ class BitableService {
         return task.id;
       } else {
         const newId = uid('local');
-        const next = [
-          { ...task, id: newId, schedule: hydrated, summary, updated_at: nowStr },
-          ...list,
-        ];
-        localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(next));
+        localStorage.setItem(
+          LOCAL_TASKS_KEY,
+          JSON.stringify([{ ...task, id: newId, schedule: hydrated, summary, updated_at: nowStr }, ...list])
+        );
         return newId;
       }
     }
 
-    const fields = this._buildFeishuFieldsPayload({ ...task, schedule: cleanSchedule });
-    if (task.id) {
-      await this.table.setRecord(task.id, { fields });
-      return task.id;
-    } else {
-      return await this.table.addRecord({ fields });
+    const makeVal = (fieldType, str) =>
+      fieldType === FieldType.Text ? [{ type: 'text', text: String(str ?? '') }] : String(str ?? '');
+
+    const fields = {
+      [this.systemFieldMap.enabled.id]: Boolean(task.enabled),
+      [this.systemFieldMap.summary.id]: makeVal(this.systemFieldMap.summary.type, summary),
+      [this.systemFieldMap.slots_json.id]: makeVal(
+        this.systemFieldMap.slots_json.type,
+        JSON.stringify(cleanSchedule)
+      ),
+      [this.systemFieldMap.updated_at.id]: makeVal(this.systemFieldMap.updated_at.type, nowStr),
+    };
+
+    if (this.systemFieldMap.rule_set_id) {
+      fields[this.systemFieldMap.rule_set_id.id] = makeVal(
+        this.systemFieldMap.rule_set_id.type,
+        task.rule_set_id || ''
+      );
     }
+    if (this.systemFieldMap.rule_set_name) {
+      fields[this.systemFieldMap.rule_set_name.id] = makeVal(
+        this.systemFieldMap.rule_set_name.type,
+        task.rule_set_name || ''
+      );
+    }
+
+    for (const hf of this.hierarchyFields) {
+      fields[hf.field_id] = makeVal(hf.type, task.hierarchy_values?.[hf.field_id] || '');
+    }
+
+    if (task.id) {
+      await this.taskTable.setRecord(task.id, { fields });
+      return task.id;
+    }
+    return await this.taskTable.addRecord({ fields });
   }
 
-  async toggleEnabled(recordId, enabled) {
+  async toggleTaskEnabled(recordId, enabled) {
     const nowStr = formatBeijingNow();
     if (this.mode === 'local') {
       const list = await this.listTasks();
-      const updated = list.map((t) =>
-        t.id === recordId ? { ...t, enabled: Boolean(enabled), updated_at: nowStr } : t
+      localStorage.setItem(
+        LOCAL_TASKS_KEY,
+        JSON.stringify(list.map((t) => (t.id === recordId ? { ...t, enabled: Boolean(enabled), updated_at: nowStr } : t)))
       );
-      localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(updated));
       return;
     }
-
-    await this.table.setRecord(recordId, {
+    await this.taskTable.setRecord(recordId, {
       fields: {
         [this.systemFieldMap.enabled.id]: Boolean(enabled),
         [this.systemFieldMap.updated_at.id]: [{ type: 'text', text: nowStr }],
@@ -585,13 +694,165 @@ class BitableService {
   async deleteTask(recordId) {
     if (this.mode === 'local') {
       const list = await this.listTasks();
+      localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(list.filter((t) => t.id !== recordId)));
+      return;
+    }
+    await this.taskTable.deleteRecord(recordId);
+  }
+
+  // ==================== 规则引擎 CRUD ====================
+
+  async listRules() {
+    if (this.mode === 'local') {
+      try {
+        return JSON.parse(localStorage.getItem(LOCAL_RULES_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+    if (!this.ruleTable || Object.keys(this.ruleFieldMap).length < RULE_TABLE_COLUMNS.length) {
+      return [];
+    }
+
+    const rules = [];
+    let pageToken = undefined;
+    let hasMore = true;
+
+    while (hasMore) {
+      const res = await this.ruleTable.getRecords({ pageSize: 500, pageToken });
+      for (const rec of res?.records || []) {
+        const fields = rec.fields || {};
+        const rule_set_id = extractText(fields[this.ruleFieldMap.rule_set_id.id]);
+        const name = extractText(fields[this.ruleFieldMap.name.id]);
+        const category = extractText(fields[this.ruleFieldMap.category.id]) || 'exclude';
+        const enabledVal = fields[this.ruleFieldMap.enabled.id];
+        const summary = extractText(fields[this.ruleFieldMap.summary.id]);
+        const configRaw = extractText(fields[this.ruleFieldMap.config_json.id]);
+        const updated_at = extractText(fields[this.ruleFieldMap.updated_at.id]);
+
+        if (!rule_set_id && !name && !configRaw) continue;
+
+        const config = safeParseRuleConfigJson(configRaw, name, category, rule_set_id);
+        rules.push({
+          id: rec.recordId,
+          rule_set_id: rule_set_id || rec.recordId,
+          name: name || config.rule_set_name || '未命名规则',
+          category,
+          enabled: Boolean(enabledVal),
+          config,
+          summary: summary || formatRuleSetSummary(config),
+          updated_at,
+        });
+      }
+      hasMore = Boolean(res?.hasMore && res?.pageToken);
+      pageToken = res?.pageToken;
+    }
+    return rules;
+  }
+
+  async saveRule(ruleObj) {
+    const ruleSetId =
+      ruleObj.rule_set_id || `rul_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+    const normalized = {
+      ...ruleObj.normalized,
+      rule_set_id: ruleSetId,
+    };
+    const summary = formatRuleSetSummary(normalized);
+    const nowStr = formatBeijingNow();
+
+    if (this.mode === 'local') {
+      const list = await this.listRules();
+      const hydrated = safeParseRuleConfigJson(
+        JSON.stringify(normalized),
+        normalized.rule_set_name,
+        normalized.category,
+        ruleSetId
+      );
+      if (ruleObj.id) {
+        const updated = list.map((r) =>
+          r.id === ruleObj.id
+            ? {
+                ...r,
+                rule_set_id: ruleSetId,
+                name: normalized.rule_set_name,
+                category: normalized.category,
+                enabled: Boolean(ruleObj.enabled),
+                config: hydrated,
+                summary,
+                updated_at: nowStr,
+              }
+            : r
+        );
+        localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify(updated));
+        return ruleObj.id;
+      } else {
+        const newRecId = uid('local_rule');
+        const next = [
+          {
+            id: newRecId,
+            rule_set_id: ruleSetId,
+            name: normalized.rule_set_name,
+            category: normalized.category,
+            enabled: Boolean(ruleObj.enabled),
+            config: hydrated,
+            summary,
+            updated_at: nowStr,
+          },
+          ...list,
+        ];
+        localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify(next));
+        return newRecId;
+      }
+    }
+
+    const makeVal = (fieldType, str) =>
+      fieldType === FieldType.Text ? [{ type: 'text', text: String(str ?? '') }] : String(str ?? '');
+
+    const fields = {
+      [this.ruleFieldMap.rule_set_id.id]: makeVal(this.ruleFieldMap.rule_set_id.type, ruleSetId),
+      [this.ruleFieldMap.name.id]: makeVal(this.ruleFieldMap.name.type, normalized.rule_set_name),
+      [this.ruleFieldMap.category.id]: makeVal(this.ruleFieldMap.category.type, normalized.category),
+      [this.ruleFieldMap.enabled.id]: Boolean(ruleObj.enabled),
+      [this.ruleFieldMap.summary.id]: makeVal(this.ruleFieldMap.summary.type, summary),
+      [this.ruleFieldMap.config_json.id]: makeVal(
+        this.ruleFieldMap.config_json.type,
+        JSON.stringify(normalized)
+      ),
+      [this.ruleFieldMap.updated_at.id]: makeVal(this.ruleFieldMap.updated_at.type, nowStr),
+    };
+
+    if (ruleObj.id) {
+      await this.ruleTable.setRecord(ruleObj.id, { fields });
+      return ruleObj.id;
+    }
+    return await this.ruleTable.addRecord({ fields });
+  }
+
+  async toggleRuleEnabled(recordId, enabled) {
+    const nowStr = formatBeijingNow();
+    if (this.mode === 'local') {
+      const list = await this.listRules();
       localStorage.setItem(
-        LOCAL_TASKS_KEY,
-        JSON.stringify(list.filter((t) => t.id !== recordId))
+        LOCAL_RULES_KEY,
+        JSON.stringify(list.map((r) => (r.id === recordId ? { ...r, enabled: Boolean(enabled), updated_at: nowStr } : r)))
       );
       return;
     }
-    await this.table.deleteRecord(recordId);
+    await this.ruleTable.setRecord(recordId, {
+      fields: {
+        [this.ruleFieldMap.enabled.id]: Boolean(enabled),
+        [this.ruleFieldMap.updated_at.id]: [{ type: 'text', text: nowStr }],
+      },
+    });
+  }
+
+  async deleteRule(recordId) {
+    if (this.mode === 'local') {
+      const list = await this.listRules();
+      localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify(list.filter((r) => r.id !== recordId)));
+      return;
+    }
+    await this.ruleTable.deleteRecord(recordId);
   }
 }
 

@@ -430,6 +430,8 @@ export function buildExportPayload(tasks, hierarchyFields = []) {
         record_id: t.id,
         enabled: Boolean(t.enabled),
         hierarchy,
+        rule_set_id: t.rule_set_id || '',
+        rule_set_name: t.rule_set_name || '',
         schedule: schedulePayload,
         updated_at: t.updated_at || '',
       };

@@ -19,6 +19,8 @@ import {
   CalendarRange,
   Repeat,
   Settings2,
+  Sliders,
+  Link2,
 } from 'lucide-react';
 import {
   bitableService,
@@ -37,6 +39,7 @@ import ComboInput from './components/ComboInput.jsx';
 import TimelineBar from './components/TimelineBar.jsx';
 import SlotsGroupEditor from './components/SlotsGroupEditor.jsx';
 import FieldConfigModal from './components/FieldConfigModal.jsx';
+import RuleEngineView from './components/RuleEngineView.jsx';
 
 function makeEmptySlot(start = '07:00', end = '10:00', interval = 10) {
   return {
@@ -80,13 +83,17 @@ function makeEmptyDateRange(existingRanges = []) {
 }
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState('tasks'); // tasks | rules
   const [mode, setMode] = useState('loading');
   const [missingSystemColumns, setMissingSystemColumns] = useState([]);
+  const [missingRuleColumns, setMissingRuleColumns] = useState([]);
+  const [hasRuleTable, setHasRuleTable] = useState(true);
   const [hierarchyFields, setHierarchyFields] = useState([]);
   const [allTextFields, setAllTextFields] = useState([]);
   const [isOwner, setIsOwner] = useState(false);
 
   const [tasks, setTasks] = useState([]);
+  const [rules, setRules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
@@ -96,13 +103,14 @@ export default function App() {
   const [showFieldModal, setShowFieldModal] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
 
-  // 动态筛选：{ [field_id]: selectedVal }
+  // 动态筛选
   const [filters, setFilters] = useState({});
   const [searchText, setSearchText] = useState('');
 
-  // 表单状态
+  // 任务表单状态
   const [editingId, setEditingId] = useState(null);
   const [formValues, setFormValues] = useState({});
+  const [selectedRuleId, setSelectedRuleId] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [scheduleType, setScheduleType] = useState('daily');
   const [dailySlots, setDailySlots] = useState([makeEmptySlot('07:00', '10:00', 10)]);
@@ -114,25 +122,30 @@ export default function App() {
   };
 
   const applySchemaState = (res) => {
-    setMissingSystemColumns(res.missingSystemColumns || []);
-    setHierarchyFields(res.hierarchyFields || []);
-    setAllTextFields(res.allTextFields || []);
-    setIsOwner(Boolean(res.isOwner));
+    if ('missingSystemColumns' in res) setMissingSystemColumns(res.missingSystemColumns || []);
+    if ('hierarchyFields' in res) setHierarchyFields(res.hierarchyFields || []);
+    if ('allTextFields' in res) setAllTextFields(res.allTextFields || []);
+    if ('isOwner' in res) setIsOwner(Boolean(res.isOwner));
+    if ('hasRuleTable' in res) setHasRuleTable(Boolean(res.hasRuleTable));
+    if ('missingRuleColumns' in res) setMissingRuleColumns(res.missingRuleColumns || []);
   };
 
-  const loadData = async (reloadMeta = false) => {
+  const loadAllData = async (reloadMeta = false) => {
     setLoading(true);
     try {
       if (reloadMeta) {
-        const meta = await bitableService.reloadSchema();
-        applySchemaState(meta);
-        if ((meta.missingSystemColumns || []).length > 0) {
-          setLoading(false);
-          return;
-        }
+        const [tMeta, rMeta] = await Promise.all([
+          bitableService.reloadTaskSchema(),
+          bitableService.reloadRuleSchema(),
+        ]);
+        applySchemaState({ ...tMeta, ...rMeta });
       }
-      const list = await bitableService.listTasks();
-      setTasks(list);
+      const [taskList, ruleList] = await Promise.all([
+        bitableService.listTasks(),
+        bitableService.listRules(),
+      ]);
+      setTasks(taskList);
+      setRules(ruleList);
     } catch (err) {
       showToast(`读取表格失败：${err?.message || '未知错误'}`, 'error');
     } finally {
@@ -145,25 +158,39 @@ export default function App() {
       const res = await bitableService.init();
       setMode(res.mode);
       applySchemaState(res);
-      if ((res.missingSystemColumns || []).length === 0) {
-        await loadData(false);
-      } else {
-        setLoading(false);
-      }
+      await loadAllData(false);
     })();
   }, []);
 
-  const handleInitSchema = async () => {
+  const ruleMapById = useMemo(() => {
+    const m = new Map();
+    rules.forEach((r) => m.set(r.rule_set_id, r));
+    return m;
+  }, [rules]);
+
+  const handleInitTaskSchema = async () => {
     setSaving(true);
     try {
-      const res = await bitableService.ensureSchema();
+      const res = await bitableService.ensureTaskSchema();
       applySchemaState(res);
-      if ((res.missingSystemColumns || []).length === 0) {
-        showToast('标准字段已初始化完成');
-        await loadData(false);
-      }
+      showToast('定时编排表字段已初始化');
+      await loadAllData(false);
     } catch (err) {
       showToast(`初始化失败：${err?.message || '请确认你有表格编辑权限'}`, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInitRuleTable = async () => {
+    setSaving(true);
+    try {
+      const res = await bitableService.ensureRuleSchema();
+      applySchemaState(res);
+      showToast('规则引擎表字段已初始化');
+      await loadAllData(false);
+    } catch (err) {
+      showToast(`初始化规则表失败：${err?.message || '未知错误'}`, 'error');
     } finally {
       setSaving(false);
     }
@@ -176,7 +203,7 @@ export default function App() {
       applySchemaState(res);
       setFilters({});
       setShowFieldModal(false);
-      await loadData(false);
+      await loadAllData(false);
       showToast('字段配置已更新并同步至飞书表头');
     } catch (err) {
       showToast(`更新字段失败：${err?.message || '未知错误'}`, 'error');
@@ -185,7 +212,46 @@ export default function App() {
     }
   };
 
-  // 列表顶部用于下拉筛选的层级（除最后一级叶节点外的上级层级；若只有1级则显示该级）
+  // ==================== 规则引擎操作 ====================
+
+  const handleSaveRule = async (ruleObj) => {
+    setSaving(true);
+    try {
+      await bitableService.saveRule(ruleObj);
+      await loadAllData(false);
+      showToast(ruleObj.id ? '规则策略已更新' : '规则策略已保存到飞书');
+      return true;
+    } catch (err) {
+      showToast(`保存规则失败：${err?.message || '未知错误'}`, 'error');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleRule = async (rec) => {
+    try {
+      await bitableService.toggleRuleEnabled(rec.id, !rec.enabled);
+      setRules((prev) =>
+        prev.map((r) => (r.id === rec.id ? { ...r, enabled: !r.enabled } : r))
+      );
+    } catch (err) {
+      showToast(`更新规则状态失败：${err?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  const handleDeleteRule = async (rec) => {
+    try {
+      await bitableService.deleteRule(rec.id);
+      setRules((prev) => prev.filter((r) => r.id !== rec.id));
+      showToast('规则策略已删除');
+    } catch (err) {
+      showToast(`删除规则失败：${err?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  // ==================== 定时编排列表与表单 ====================
+
   const filterFields = useMemo(() => {
     if (hierarchyFields.length <= 1) return hierarchyFields;
     return hierarchyFields.slice(0, hierarchyFields.length - 1);
@@ -235,22 +301,24 @@ export default function App() {
         if (fVal && t.hierarchy_values?.[f.field_id] !== fVal) return false;
       }
       if (q) {
-        const hay = hierarchyFields
-          .map((hf) => t.hierarchy_values?.[hf.field_id] || '')
+        const ruleName = ruleMapById.get(t.rule_set_id)?.name || t.rule_set_name || '';
+        const hay = [
+          ...hierarchyFields.map((hf) => t.hierarchy_values?.[hf.field_id] || ''),
+          ruleName,
+        ]
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, filters, filterFields, hierarchyFields, searchText]);
+  }, [tasks, filters, filterFields, hierarchyFields, ruleMapById, searchText]);
 
   const enabledCount = useMemo(
     () => filteredTasks.filter((t) => t.enabled).length,
     [filteredTasks]
   );
 
-  // 编辑页级联联想选项
   const getFormOptionsFor = (fieldIndex) => {
     const field = hierarchyFields[fieldIndex];
     if (!field) return [];
@@ -278,7 +346,6 @@ export default function App() {
 
   const validation = useMemo(() => validateScheduleConfig(currentSchedule), [currentSchedule]);
 
-  // 动态层级组合查重
   const duplicateTask = useMemo(() => {
     if (hierarchyFields.length === 0) return null;
     const allFilled = hierarchyFields.every((f) => (formValues[f.field_id] || '').trim());
@@ -301,6 +368,7 @@ export default function App() {
       initialVals[f.field_id] = filters[f.field_id] || '';
     });
     setFormValues(initialVals);
+    setSelectedRuleId(rules.find((r) => r.enabled)?.rule_set_id || '');
     setEnabled(true);
     setScheduleType('daily');
     setDailySlots([makeEmptySlot('07:00', '10:00', 10)]);
@@ -316,6 +384,7 @@ export default function App() {
       initialVals[f.field_id] = asCopy && isLast ? '' : task.hierarchy_values?.[f.field_id] || '';
     });
     setFormValues(initialVals);
+    setSelectedRuleId(task.rule_set_id || '');
     setEnabled(task.enabled ?? true);
 
     const sch = task.schedule || { schedule_type: 'daily', time_slots: [] };
@@ -377,7 +446,7 @@ export default function App() {
       )
     );
 
-  const handleSave = async (e) => {
+  const handleSaveTask = async (e) => {
     e.preventDefault();
     const missingField = hierarchyFields.find((f) => !(formValues[f.field_id] || '').trim());
     if (missingField) {
@@ -397,16 +466,19 @@ export default function App() {
     hierarchyFields.forEach((f) => {
       cleanHierarchyValues[f.field_id] = (formValues[f.field_id] || '').trim();
     });
+    const matchedRule = ruleMapById.get(selectedRuleId);
 
     setSaving(true);
     try {
       await bitableService.saveTask({
         id: editingId,
         hierarchy_values: cleanHierarchyValues,
+        rule_set_id: selectedRuleId || '',
+        rule_set_name: matchedRule?.name || '',
         enabled,
         schedule: validation.normalized,
       });
-      await loadData(false);
+      await loadAllData(false);
       setView('list');
       showToast(editingId ? '已更新并同步至飞书表格' : '已新增并同步至飞书表格');
     } catch (err) {
@@ -416,9 +488,9 @@ export default function App() {
     }
   };
 
-  const handleToggle = async (task) => {
+  const handleToggleTask = async (task) => {
     try {
-      await bitableService.toggleEnabled(task.id, !task.enabled);
+      await bitableService.toggleTaskEnabled(task.id, !task.enabled);
       setTasks((prev) =>
         prev.map((t) => (t.id === task.id ? { ...t, enabled: !t.enabled } : t))
       );
@@ -427,7 +499,7 @@ export default function App() {
     }
   };
 
-  const handleDelete = async (task) => {
+  const handleDeleteTask = async (task) => {
     const label = hierarchyFields
       .map((f) => task.hierarchy_values?.[f.field_id])
       .filter(Boolean)
@@ -442,10 +514,20 @@ export default function App() {
     }
   };
 
-  const exportJsonText = useMemo(
-    () => JSON.stringify(buildExportPayload(tasks, hierarchyFields), null, 2),
-    [tasks, hierarchyFields]
-  );
+  const exportJsonText = useMemo(() => {
+    if (activeTab === 'rules') {
+      return JSON.stringify(
+        rules.map((r) => ({
+          record_id: r.id,
+          enabled: r.enabled,
+          ...(r.config || {}),
+        })),
+        null,
+        2
+      );
+    }
+    return JSON.stringify(buildExportPayload(tasks, hierarchyFields), null, 2);
+  }, [activeTab, tasks, rules, hierarchyFields]);
 
   const handleCopyJson = async () => {
     try {
@@ -459,14 +541,16 @@ export default function App() {
 
   const searchPlaceholder = useMemo(() => {
     const names = hierarchyFields.map((f) => f.name).join(' / ');
-    return names ? `检索 ${names}...` : '检索任务...';
+    return names ? `检索 ${names} 或关联规则...` : '检索任务...';
   }, [hierarchyFields]);
+
+  const selectedRuleObj = ruleMapById.get(selectedRuleId);
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          {view === 'form' ? (
+          {activeTab === 'tasks' && view === 'form' ? (
             <button
               type="button"
               className="back-icon-btn"
@@ -482,20 +566,18 @@ export default function App() {
           )}
           <div>
             <div className="topbar-title-row">
-              <h1 className="topbar-title">
-                {view === 'form' ? (editingId ? '编辑定时编排' : '新建定时编排') : '广告定时编排'}
-              </h1>
+              <h1 className="topbar-title">广告自动化编排</h1>
               <span className={`sync-badge ${mode === 'feishu' ? 'is-feishu' : 'is-local'}`}>
                 <i className="sync-dot" />
                 {mode === 'feishu' ? '已连接飞书' : mode === 'local' ? '本地预览' : '连接中'}
               </span>
             </div>
-            <div className="topbar-sub">北京时间 (UTC+8) · 左闭右开 [开始, 结束)</div>
+            <div className="topbar-sub">北京时间 (UTC+8) · 定时调度 & 规则引擎</div>
           </div>
         </div>
 
         <div className="topbar-actions">
-          {isOwner && missingSystemColumns.length === 0 && (
+          {activeTab === 'tasks' && isOwner && missingSystemColumns.length === 0 && (
             <button
               type="button"
               className="icon-btn"
@@ -508,7 +590,7 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            title="预览整表 JSON"
+            title={activeTab === 'rules' ? '预览规则 JSON' : '预览定时编排 JSON'}
             onClick={() => setShowJsonModal(true)}
           >
             <Code2 size={15} />
@@ -516,14 +598,39 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            title="刷新同步（含表头列名）"
-            onClick={() => loadData(true)}
+            title="刷新同步"
+            onClick={() => loadAllData(true)}
             disabled={loading}
           >
             <RefreshCw size={15} className={loading ? 'spin' : ''} />
           </button>
         </div>
       </header>
+
+      {/* 顶部双 Tab 导航 */}
+      <nav className="nav-tabs-bar">
+        <button
+          type="button"
+          className={`nav-tab-btn ${activeTab === 'tasks' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('tasks')}
+        >
+          <Clock size={14} />
+          <span>定时编排</span>
+          <em className="nav-count">{tasks.length}</em>
+        </button>
+        <button
+          type="button"
+          className={`nav-tab-btn ${activeTab === 'rules' ? 'is-active' : ''}`}
+          onClick={() => {
+            setActiveTab('rules');
+            setView('list');
+          }}
+        >
+          <Sliders size={14} />
+          <span>规则引擎</span>
+          <em className="nav-count">{rules.length}</em>
+        </button>
+      </nav>
 
       {toast && (
         <div className={`toast ${toast.type === 'error' ? 'is-error' : 'is-success'}`}>
@@ -532,13 +639,26 @@ export default function App() {
         </div>
       )}
 
-      {missingSystemColumns.length > 0 ? (
+      {activeTab === 'rules' ? (
+        <RuleEngineView
+          rules={rules}
+          tasks={tasks}
+          missingRuleColumns={missingRuleColumns}
+          hasRuleTable={hasRuleTable}
+          loading={loading}
+          saving={saving}
+          onInitRuleTable={handleInitRuleTable}
+          onSaveRule={handleSaveRule}
+          onToggleRule={handleToggleRule}
+          onDeleteRule={handleDeleteRule}
+        />
+      ) : missingSystemColumns.length > 0 ? (
         <main className="main-content">
           <div className="init-card">
             <div className="init-icon">
               <Database size={22} />
             </div>
-            <h2>初始化飞书数据表字段</h2>
+            <h2>初始化「定时编排」表字段</h2>
             <p className="muted">
               将自动补齐系统必需列（业务层级列初始化后可由创建者随时自由改名或增删）：
             </p>
@@ -552,7 +672,7 @@ export default function App() {
             <button
               type="button"
               className="btn-primary full-width"
-              onClick={handleInitSchema}
+              onClick={handleInitTaskSchema}
               disabled={saving}
             >
               {saving ? '正在创建字段...' : '一键初始化标准字段'}
@@ -652,6 +772,8 @@ export default function App() {
                 const mainTitle = lastField
                   ? task.hierarchy_values?.[lastField.field_id] || '未命名'
                   : '未命名';
+                const liveRule = ruleMapById.get(task.rule_set_id);
+                const displayRuleName = liveRule?.name || task.rule_set_name;
 
                 return (
                   <article key={task.id} className={`task-card ${!task.enabled ? 'is-disabled' : ''}`}>
@@ -690,10 +812,19 @@ export default function App() {
                           <input
                             type="checkbox"
                             checked={Boolean(task.enabled)}
-                            onChange={() => handleToggle(task)}
+                            onChange={() => handleToggleTask(task)}
                           />
                           <span className="slider" />
                         </label>
+                      </div>
+
+                      <div className={`bound-rule-bar ${displayRuleName ? '' : 'is-unbound'}`}>
+                        <Link2 size={12} />
+                        <span>
+                          {displayRuleName
+                            ? `执行规则：${displayRuleName}`
+                            : '未关联执行规则（点击编辑选择）'}
+                        </span>
                       </div>
 
                       {!isDateRanges ? (
@@ -763,7 +894,7 @@ export default function App() {
                           <button
                             type="button"
                             className="text-btn is-danger"
-                            onClick={() => handleDelete(task)}
+                            onClick={() => handleDeleteTask(task)}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -777,7 +908,7 @@ export default function App() {
           )}
         </main>
       ) : (
-        <form className="editor-shell" onSubmit={handleSave}>
+        <form className="editor-shell" onSubmit={handleSaveTask}>
           <div className="main-content editor-scroll">
             <section className="step-card">
               <div className="step-head">
@@ -834,10 +965,57 @@ export default function App() {
               )}
             </section>
 
+            {/* Step 02: 关联执行规则 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
                   <span className="step-num">02</span>
+                  <div>
+                    <div className="section-title">关联执行规则</div>
+                    <div className="section-hint">从「规则引擎」表中选择 1 套策略绑定到此任务</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary sm"
+                  onClick={() => setActiveTab('rules')}
+                >
+                  <Sliders size={13} /> 管理规则
+                </button>
+              </div>
+
+              <div className="select-wrap">
+                <select
+                  className={selectedRuleId ? 'has-val' : ''}
+                  value={selectedRuleId}
+                  onChange={(e) => setSelectedRuleId(e.target.value)}
+                >
+                  <option value="">暂不关联规则</option>
+                  {rules.map((r) => (
+                    <option key={r.rule_set_id} value={r.rule_set_id}>
+                      {r.name} {!r.enabled ? '(已暂停)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedRuleObj && (
+                <div className="selected-rule-preview">
+                  <div className="selected-rule-meta mono-num">
+                    ID: {selectedRuleObj.rule_set_id} · 目标ROI{' '}
+                    {selectedRuleObj.config?.global_params?.target_roi ?? '-'} · 日上限{' '}
+                    {selectedRuleObj.config?.global_params?.daily_exclude_limit ?? '-'}条
+                  </div>
+                  <div className="selected-rule-summary">{selectedRuleObj.summary}</div>
+                </div>
+              )}
+            </section>
+
+            {/* Step 03: 执行日设置 */}
+            <section className="step-card">
+              <div className="step-head">
+                <div className="step-head-left">
+                  <span className="step-num">03</span>
                   <div>
                     <div className="section-title">执行日设置</div>
                     <div className="section-hint">
@@ -876,10 +1054,11 @@ export default function App() {
               </div>
             </section>
 
+            {/* Step 04: 时段与频率 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
-                  <span className="step-num">03</span>
+                  <span className="step-num">04</span>
                   <div>
                     <div className="section-title">
                       {scheduleType === 'daily' ? '每日时段与频率' : '各日期段下的时段与频率'}
@@ -930,7 +1109,6 @@ export default function App() {
                               type="button"
                               className="slot-del"
                               onClick={() => removeDateRange(range.id)}
-                              title="删除该日期段"
                             >
                               <Trash2 size={14} />
                             </button>
@@ -1025,7 +1203,7 @@ export default function App() {
         <div className="modal-mask" onClick={() => setShowJsonModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>当前整表标准 JSON 预览</span>
+              <span>{activeTab === 'rules' ? '规则引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
               <div className="modal-head-ops">
                 <button type="button" className="btn-secondary sm" onClick={handleCopyJson}>
                   {copiedJson ? <Check size={13} /> : <Copy size={13} />}
