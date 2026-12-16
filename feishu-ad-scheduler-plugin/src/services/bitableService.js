@@ -13,33 +13,42 @@ import {
 } from '../utils/ruleValidator.js';
 
 export const SYSTEM_COLUMNS = [
-  { key: 'enabled', name: '启用状态', type: FieldType.Checkbox },
-  { key: 'summary', name: '时段可读摘要', type: FieldType.Text },
-  { key: 'slots_json', name: '时段配置JSON', type: FieldType.Text },
-  { key: 'updated_at', name: '更新时间', type: FieldType.Text },
-  { key: 'rule_set_id', name: '关联规则ID', type: FieldType.Text, optionalInit: true },
-  { key: 'rule_set_name', name: '关联规则名称', type: FieldType.Text, optionalInit: true },
+  { key: 'enabled', name: '启用状态', aliases: ['启用状态'], type: FieldType.Checkbox },
+  { key: 'summary', name: '时段可读摘要', aliases: ['时段可读摘要'], type: FieldType.Text },
+  { key: 'slots_json', name: '时段配置JSON', aliases: ['时段配置JSON'], type: FieldType.Text },
+  { key: 'updated_at', name: '更新时间', aliases: ['更新时间'], type: FieldType.Text },
+  { key: 'rule_set_id', name: '关联策略ID', aliases: ['关联策略ID', '关联规则ID'], type: FieldType.Text, optionalInit: true },
+  { key: 'rule_set_name', name: '关联策略名称', aliases: ['关联策略名称', '关联规则名称'], type: FieldType.Text, optionalInit: true },
 ];
 
 export const RULE_TABLE_COLUMNS = [
-  { key: 'rule_set_id', name: '规则ID', type: FieldType.Text },
-  { key: 'name', name: '规则名称', type: FieldType.Text },
-  { key: 'category', name: '规则类型', type: FieldType.Text },
-  { key: 'enabled', name: '启用状态', type: FieldType.Checkbox },
-  { key: 'summary', name: '规则可读摘要', type: FieldType.Text },
-  { key: 'config_json', name: '规则配置JSON', type: FieldType.Text },
-  { key: 'updated_at', name: '更新时间', type: FieldType.Text },
+  { key: 'rule_set_id', name: '策略ID', aliases: ['策略ID', '规则ID'], type: FieldType.Text },
+  { key: 'name', name: '策略名称', aliases: ['策略名称', '规则名称'], type: FieldType.Text },
+  { key: 'category', name: '策略类型', aliases: ['策略类型', '规则类型'], type: FieldType.Text },
+  { key: 'enabled', name: '启用状态', aliases: ['启用状态'], type: FieldType.Checkbox },
+  { key: 'summary', name: '策略可读摘要', aliases: ['策略可读摘要', '规则可读摘要'], type: FieldType.Text },
+  { key: 'config_json', name: '策略配置JSON', aliases: ['策略配置JSON', '规则配置JSON'], type: FieldType.Text },
+  { key: 'updated_at', name: '更新时间', aliases: ['更新时间'], type: FieldType.Text },
 ];
 
 export const DEFAULT_HIERARCHY_NAMES = ['广告户', '站点', '广告组', '商品'];
 const TASK_TABLE_PREFERRED_NAME = '定时编排';
-const RULE_TABLE_NAME = '规则引擎';
+const RULE_TABLE_NAMES = ['策略引擎', '规则引擎'];
+const RULE_TABLE_PRIMARY_NAME = '策略引擎';
 const CONFIG_TABLE_NAME = '_编排配置';
 const CONFIG_KEY_PREFIX = 'schema_v1_';
 
-const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v5';
-const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v5';
-const LOCAL_RULES_KEY = 'feishu_ad_scheduler_rules_v5';
+const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v6';
+const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v6';
+const LOCAL_RULES_KEY = 'feishu_ad_scheduler_rules_v6';
+
+function findColMeta(byName, col) {
+  const candidates = col.aliases || [col.name];
+  for (const n of candidates) {
+    if (byName.has(n)) return byName.get(n);
+  }
+  return null;
+}
 
 const DEMO_CONFIG = {
   owner_user_id: 'local_owner',
@@ -53,14 +62,14 @@ const DEMO_CONFIG = {
 
 function makeDemoRuleRecord() {
   const tpl = makeGmvMaxTemplate();
-  const v = validateRuleSet({ ...tpl, rule_set_id: 'rul_gmv_v32' });
+  const v = validateRuleSet({ ...tpl, rule_set_id: 'stg_gmv_v32' });
   return {
     id: 'demo_rule_01',
-    rule_set_id: 'rul_gmv_v32',
+    rule_set_id: 'stg_gmv_v32',
     name: tpl.name,
     category: tpl.category,
     enabled: true,
-    config: safeParseRuleConfigJson(JSON.stringify(v.normalized), tpl.name, tpl.category, 'rul_gmv_v32'),
+    config: safeParseRuleConfigJson(JSON.stringify(v.normalized), tpl.name, tpl.category, 'stg_gmv_v32'),
     summary: formatRuleSetSummary(v.normalized),
     updated_at: '2026-12-15 10:00:00',
   };
@@ -75,8 +84,8 @@ const DEMO_SEED_TASKS = [
       fld_demo_3: '链接1-26.8.31',
       fld_demo_4: 'SKU-10086',
     },
-    rule_set_id: 'rul_gmv_v32',
-    rule_set_name: 'GMV Max-美国排除策略 v3.2',
+    rule_set_id: 'stg_gmv_v32',
+    rule_set_name: 'GMV Max-美国完整策略 v3.2',
     enabled: true,
     schedule: {
       schedule_type: 'daily',
@@ -172,19 +181,40 @@ class BitableService {
     return null;
   }
 
+  async _findStrategyTable() {
+    const tables = await bitable.base.getTableList();
+    const named = [];
+    for (const t of tables) {
+      const name = (await t.getName())?.trim();
+      named.push({ t, name });
+    }
+    for (const target of RULE_TABLE_NAMES) {
+      const hit = named.find((x) => x.name === target);
+      if (hit) return hit.t;
+    }
+    return null;
+  }
+
   async _resolveTables() {
     const tables = await bitable.base.getTableList();
     let taskTbl = null;
     let ruleTbl = null;
     let firstOther = null;
 
+    const named = [];
     for (const t of tables) {
       const name = (await t.getName())?.trim();
+      named.push({ t, name });
+    }
+
+    for (const { t, name } of named) {
       if (name === TASK_TABLE_PREFERRED_NAME) {
         taskTbl = t;
-      } else if (name === RULE_TABLE_NAME) {
+      } else if (name === RULE_TABLE_NAMES[0]) {
         ruleTbl = t;
-      } else if (name !== CONFIG_TABLE_NAME && !firstOther) {
+      } else if (name === RULE_TABLE_NAMES[1] && !ruleTbl) {
+        ruleTbl = t;
+      } else if (name !== CONFIG_TABLE_NAME && !RULE_TABLE_NAMES.includes(name) && !firstOther) {
         firstOther = t;
       }
     }
@@ -340,7 +370,7 @@ class BitableService {
     const systemFieldIds = new Set();
 
     for (const col of SYSTEM_COLUMNS) {
-      const found = byName.get(col.name);
+      const found = findColMeta(byName, col);
       if (found) {
         this.systemFieldMap[col.key] = found;
         systemFieldIds.add(found.id);
@@ -421,7 +451,7 @@ class BitableService {
     if (this.mode === 'local') {
       return { hasRuleTable: true, missingRuleColumns: [] };
     }
-    this.ruleTable = await this._findTableByName(RULE_TABLE_NAME);
+    this.ruleTable = await this._findStrategyTable();
     if (!this.ruleTable) {
       this.ruleFieldMap = {};
       return {
@@ -435,7 +465,7 @@ class BitableService {
     this.ruleFieldMap = {};
     const missingRuleColumns = [];
     for (const col of RULE_TABLE_COLUMNS) {
-      const found = byName.get(col.name);
+      const found = findColMeta(byName, col);
       if (found) {
         this.ruleFieldMap[col.key] = found;
       } else {
@@ -449,7 +479,7 @@ class BitableService {
     if (this.mode !== 'feishu' || !this.taskTable) return await this.reloadTaskSchema();
     const fieldMetaList = await this.taskTable.getFieldMetaList();
     const byName = new Map(fieldMetaList.map((f) => [f.name.trim(), f]));
-    const systemNames = new Set(SYSTEM_COLUMNS.map((c) => c.name));
+    const systemNames = new Set(SYSTEM_COLUMNS.flatMap((c) => c.aliases || [c.name]));
     const existingBiz = fieldMetaList.filter(
       (f) => !systemNames.has(f.name.trim()) && !(f.isPrimary && f.name === '文本')
     );
@@ -465,7 +495,7 @@ class BitableService {
     }
 
     for (const col of SYSTEM_COLUMNS) {
-      if (!byName.has(col.name)) {
+      if (!findColMeta(byName, col)) {
         await this.taskTable.addField({ type: col.type, name: col.name });
       }
     }
@@ -480,10 +510,10 @@ class BitableService {
 
   async ensureRuleSchema() {
     if (this.mode !== 'feishu') return { hasRuleTable: true, missingRuleColumns: [] };
-    this.ruleTable = await this._findTableByName(RULE_TABLE_NAME);
+    this.ruleTable = await this._findStrategyTable();
     if (!this.ruleTable) {
       const { tableId } = await bitable.base.addTable({
-        name: RULE_TABLE_NAME,
+        name: RULE_TABLE_PRIMARY_NAME,
         fields: RULE_TABLE_COLUMNS.map((c) => ({ type: c.type, name: c.name })),
       });
       this.ruleTable = await bitable.base.getTableById(tableId);
@@ -491,7 +521,7 @@ class BitableService {
       const metas = await this.ruleTable.getFieldMetaList();
       const byName = new Map(metas.map((f) => [f.name.trim(), f]));
       for (const col of RULE_TABLE_COLUMNS) {
-        if (!byName.has(col.name)) {
+        if (!findColMeta(byName, col)) {
           await this.ruleTable.addField({ type: col.type, name: col.name });
         }
       }
@@ -736,7 +766,7 @@ class BitableService {
         rules.push({
           id: rec.recordId,
           rule_set_id: rule_set_id || rec.recordId,
-          name: name || config.rule_set_name || '未命名规则',
+          name: name || config.rule_set_name || '未命名策略',
           category,
           enabled: Boolean(enabledVal),
           config,
@@ -752,7 +782,7 @@ class BitableService {
 
   async saveRule(ruleObj) {
     const ruleSetId =
-      ruleObj.rule_set_id || `rul_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+      ruleObj.rule_set_id || `stg_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
     const normalized = {
       ...ruleObj.normalized,
       rule_set_id: ruleSetId,

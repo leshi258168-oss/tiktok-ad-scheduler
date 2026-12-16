@@ -187,7 +187,7 @@ export default function App() {
     try {
       const res = await bitableService.ensureRuleSchema();
       applySchemaState(res);
-      showToast('规则引擎表字段已初始化');
+      showToast('策略引擎表字段已初始化');
       await loadAllData(false);
     } catch (err) {
       showToast(`初始化规则表失败：${err?.message || '未知错误'}`, 'error');
@@ -212,14 +212,14 @@ export default function App() {
     }
   };
 
-  // ==================== 规则引擎操作 ====================
+  // ==================== 策略引擎操作 ====================
 
   const handleSaveRule = async (ruleObj) => {
     setSaving(true);
     try {
       await bitableService.saveRule(ruleObj);
       await loadAllData(false);
-      showToast(ruleObj.id ? '规则策略已更新' : '规则策略已保存到飞书');
+      showToast(ruleObj.id ? '策略已更新' : '规则策略已保存到飞书');
       return true;
     } catch (err) {
       showToast(`保存规则失败：${err?.message || '未知错误'}`, 'error');
@@ -541,7 +541,7 @@ export default function App() {
 
   const searchPlaceholder = useMemo(() => {
     const names = hierarchyFields.map((f) => f.name).join(' / ');
-    return names ? `检索 ${names} 或关联规则...` : '检索任务...';
+    return names ? `检索 ${names} 或关联策略...` : '检索任务...';
   }, [hierarchyFields]);
 
   const selectedRuleObj = ruleMapById.get(selectedRuleId);
@@ -572,7 +572,7 @@ export default function App() {
                 {mode === 'feishu' ? '已连接飞书' : mode === 'local' ? '本地预览' : '连接中'}
               </span>
             </div>
-            <div className="topbar-sub">北京时间 (UTC+8) · 定时调度 & 规则引擎</div>
+            <div className="topbar-sub">北京时间 (UTC+8) · 定时调度 & 策略引擎</div>
           </div>
         </div>
 
@@ -590,7 +590,7 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            title={activeTab === 'rules' ? '预览规则 JSON' : '预览定时编排 JSON'}
+            title={activeTab === 'rules' ? '预览策略 JSON' : '预览定时编排 JSON'}
             onClick={() => setShowJsonModal(true)}
           >
             <Code2 size={15} />
@@ -627,7 +627,7 @@ export default function App() {
           }}
         >
           <Sliders size={14} />
-          <span>规则引擎</span>
+          <span>策略引擎</span>
           <em className="nav-count">{rules.length}</em>
         </button>
       </nav>
@@ -822,8 +822,8 @@ export default function App() {
                         <Link2 size={12} />
                         <span>
                           {displayRuleName
-                            ? `执行规则：${displayRuleName}`
-                            : '未关联执行规则（点击编辑选择）'}
+                            ? `执行策略：${displayRuleName}`
+                            : '未关联执行策略（点击编辑选择）'}
                         </span>
                       </div>
 
@@ -965,14 +965,14 @@ export default function App() {
               )}
             </section>
 
-            {/* Step 02: 关联执行规则 */}
+            {/* Step 02: 关联执行策略 */}
             <section className="step-card">
               <div className="step-head">
                 <div className="step-head-left">
                   <span className="step-num">02</span>
                   <div>
-                    <div className="section-title">关联执行规则</div>
-                    <div className="section-hint">从「规则引擎」表中选择 1 套策略绑定到此任务</div>
+                    <div className="section-title">关联执行策略</div>
+                    <div className="section-hint">从「策略引擎」表中选择 1 套策略绑定到此任务</div>
                   </div>
                 </div>
                 <button
@@ -980,7 +980,7 @@ export default function App() {
                   className="btn-secondary sm"
                   onClick={() => setActiveTab('rules')}
                 >
-                  <Sliders size={13} /> 管理规则
+                  <Sliders size={13} /> 管理策略
                 </button>
               </div>
 
@@ -990,7 +990,7 @@ export default function App() {
                   value={selectedRuleId}
                   onChange={(e) => setSelectedRuleId(e.target.value)}
                 >
-                  <option value="">暂不关联规则</option>
+                  <option value="">暂不关联策略</option>
                   {rules.map((r) => (
                     <option key={r.rule_set_id} value={r.rule_set_id}>
                       {r.name} {!r.enabled ? '(已暂停)' : ''}
@@ -1203,7 +1203,7 @@ export default function App() {
         <div className="modal-mask" onClick={() => setShowJsonModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>{activeTab === 'rules' ? '规则引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
+              <span>{activeTab === 'rules' ? '策略引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
               <div className="modal-head-ops">
                 <button type="button" className="btn-secondary sm" onClick={handleCopyJson}>
                   {copiedJson ? <Check size={13} /> : <Copy size={13} />}
