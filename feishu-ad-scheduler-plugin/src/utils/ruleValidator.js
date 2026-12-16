@@ -1,16 +1,5 @@
 import { uid } from './scheduleValidator.js';
 
-export const RULE_CATEGORIES = [
-  { value: 'composite', label: '排除 + 拉回策略' },
-  { value: 'exclude', label: '仅排除策略' },
-  { value: 'pullback', label: '仅拉回策略' },
-];
-
-export const RULE_ACTIONS = [
-  { value: 'exclude', label: '排除策略（立即排除）' },
-  { value: 'pullback', label: '拉回策略（自动拉回）' },
-];
-
 export const VIDEO_TYPE_OPTIONS = [
   { value: 'self_produced', label: '自产视频' },
   { value: 'creator', label: '达人视频' },
@@ -63,12 +52,19 @@ export function getOpLabel(op, isEnum = false) {
   return list.find((o) => o.value === op)?.label || op;
 }
 
-export function getCategoryLabel(cat) {
-  return RULE_CATEGORIES.find((c) => c.value === cat)?.label || cat || '排除 + 拉回策略';
+export function deriveCategory(rules = [], blacklistVids = []) {
+  const hasExclude = (rules || []).some((r) => r.action !== 'pullback');
+  const hasPullback = (rules || []).some((r) => r.action === 'pullback') || (blacklistVids || []).length > 0;
+  if (hasExclude && hasPullback) return 'composite';
+  if (hasExclude) return 'exclude';
+  if (hasPullback) return 'pullback';
+  return 'composite';
 }
 
-export function getActionLabel(action) {
-  return action === 'pullback' ? '拉回策略' : '排除策略';
+export function getCategoryLabel(cat) {
+  if (cat === 'exclude') return '排除策略';
+  if (cat === 'pullback') return '拉回策略';
+  return '排除 + 拉回';
 }
 
 export function parseBlacklistVids(input) {
@@ -92,7 +88,7 @@ export function makeEmptyCondition(action = 'exclude') {
       value: 'self_produced',
       base_metric: 'target_cpa',
       offset: 0,
-      ratio: 80, // UI 以百分比展示（80 表示 80%，序列化为 0.8）
+      ratio: 80,
     };
   }
   return {
@@ -122,13 +118,11 @@ export function makeEmptyRuleItem(action = 'exclude') {
 export function makeGmvMaxTemplate() {
   return {
     name: 'GMV Max-美国完整策略 v3.2',
-    category: 'composite',
     enabled: true,
     global_params: {
       target_roi: 8.2,
       target_cpa_basis: 'shop_7d_full_day_aov',
       daily_exclude_limit: 100,
-      verify_delay_seconds: 2,
     },
     pullback_blacklist_vids: [],
     rules: [
@@ -225,7 +219,6 @@ export function formatConditionText(cond) {
   const op = getOpLabel(cond.op, false);
   if (cond.value_type === 'formula_ratio') {
     const base = FORMULA_BASES.find((b) => b.value === cond.base_metric)?.label || cond.base_metric;
-    // ratio 在已序列化 JSON 中为 0.8，在 UI 状态中为 80（兼容两者显示）
     const raw = Number(cond.ratio);
     const pct = Number.isFinite(raw) ? (raw <= 5 ? Math.round(raw * 10000) / 100 : raw) : 0;
     return `${shortName}${op}${base}×${pct}%`;
@@ -245,7 +238,16 @@ export function formatConditionText(cond) {
 export function formatRuleSetSummary(config) {
   if (!config) return '';
   const gp = config.global_params || {};
-  const parts = [`ROI:${gp.target_roi ?? '-'} · 排除上限:${gp.daily_exclude_limit ?? '-'}/日`];
+  const headBits = [];
+  if (gp.target_roi !== null && gp.target_roi !== undefined && gp.target_roi !== '') {
+    headBits.push(`ROI:${gp.target_roi}`);
+  }
+  if (gp.daily_exclude_limit !== null && gp.daily_exclude_limit !== undefined && gp.daily_exclude_limit !== '') {
+    headBits.push(`排除上限:${gp.daily_exclude_limit}/日`);
+  }
+  const parts = [];
+  if (headBits.length > 0) parts.push(headBits.join(' · '));
+
   const vids = parseBlacklistVids(config.pullback_blacklist_vids);
   if (vids.length > 0) {
     parts.push(`黑名单VID:${vids.length}个(永不拉回)`);
@@ -279,42 +281,47 @@ export function validateRuleSet(ruleSet) {
     errors.push('请填写策略名称');
   }
   const gp = ruleSet?.global_params || {};
-  const roi = Number(gp.target_roi);
-  const limit = Number(gp.daily_exclude_limit);
-  const delay = Number(gp.verify_delay_seconds ?? 2);
-  if (!Number.isFinite(roi) || roi <= 0) {
-    errors.push('全局参数「目标 ROI」必须大于 0');
+
+  const roiBlank = gp.target_roi === '' || gp.target_roi === null || gp.target_roi === undefined;
+  let roi = null;
+  if (!roiBlank) {
+    roi = Number(gp.target_roi);
+    if (!Number.isFinite(roi) || roi <= 0) {
+      errors.push('全局参数「目标 ROI」必须大于 0');
+    }
   }
-  if (!Number.isFinite(limit) || limit < 1 || !Number.isInteger(limit)) {
-    errors.push('全局参数「每日排除上限」必须为正整数');
-  }
-  if (!Number.isFinite(delay) || delay < 0) {
-    errors.push('全局参数「执行后验证秒数」不能为负数');
+
+  const limitBlank =
+    gp.daily_exclude_limit === '' ||
+    gp.daily_exclude_limit === null ||
+    gp.daily_exclude_limit === undefined;
+  let limit = null;
+  if (!limitBlank) {
+    limit = Number(gp.daily_exclude_limit);
+    if (!Number.isFinite(limit) || limit < 1 || !Number.isInteger(limit)) {
+      errors.push('全局参数「每日排除上限」必须为正整数');
+    }
   }
 
   const rules = ruleSet?.rules || [];
-  if (rules.length === 0) {
-    errors.push('请至少添加 1 条排除策略或拉回策略');
-  }
-
   const cleanBlacklistVids = parseBlacklistVids(ruleSet?.pullback_blacklist_vids);
   const normalizedRules = [];
 
   rules.forEach((r, rIdx) => {
     const labelPrefix = r.action === 'pullback' ? '拉回策略' : '排除策略';
     if (!r.name?.trim()) {
-      errors.push(`第 ${rIdx + 1} 条${labelPrefix}名称不能为空`);
+      errors.push(`有未填写名称的${labelPrefix}`);
     }
     const conds = r.conditions || [];
     if (conds.length === 0) {
-      errors.push(`策略「${r.name || rIdx + 1}」至少需要 1 个判定条件`);
+      errors.push(`${labelPrefix}「${r.name || '未命名'}」至少需要 1 个判定条件`);
     }
     const cleanConds = conds.map((c, cIdx) => {
       const meta = getMetricMeta(c.metric);
       if (meta.kind === 'enum') {
         const enumVal = String(c.value || '').trim();
         if (!enumVal) {
-          errors.push(`策略「${r.name || rIdx + 1}」条件 ${cIdx + 1} 请选择视频类型`);
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 请选择视频类型`);
         }
         return {
           metric: c.metric,
@@ -327,7 +334,7 @@ export function validateRuleSet(ruleSet) {
       if (c.value_type === 'formula_ratio') {
         const rawPct = Number(c.ratio);
         if (!Number.isFinite(rawPct) || rawPct <= 0 || rawPct > 500) {
-          errors.push(`策略「${r.name || rIdx + 1}」条件 ${cIdx + 1} 的目标CPA百分比必须在 1%–500% 之间`);
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的目标CPA百分比必须在 1%–500% 之间`);
         }
         const ratioDecimal = Math.round((rawPct / 100) * 10000) / 10000;
         return {
@@ -342,7 +349,7 @@ export function validateRuleSet(ruleSet) {
       if (c.value_type === 'formula_offset' || c.value_type === 'formula') {
         const off = Number(c.offset);
         if (!Number.isFinite(off)) {
-          errors.push(`策略「${r.name || rIdx + 1}」条件 ${cIdx + 1} 的偏移量必须是有效数字`);
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的偏移量必须是有效数字`);
         }
         return {
           metric: c.metric,
@@ -355,7 +362,7 @@ export function validateRuleSet(ruleSet) {
 
       const val = Number(c.value);
       if (!Number.isFinite(val) || val < 0) {
-        errors.push(`策略「${r.name || rIdx + 1}」条件 ${cIdx + 1} 的阈值必须为非负数字`);
+        errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的阈值必须为非负数字`);
       }
       return {
         metric: c.metric,
@@ -375,19 +382,20 @@ export function validateRuleSet(ruleSet) {
     });
   });
 
+  const derivedCat = deriveCategory(normalizedRules, cleanBlacklistVids);
+
   return {
     valid: errors.length === 0,
     errors,
     normalized: {
-      schema_version: '1.1.0',
+      schema_version: '1.2.0',
       rule_set_id: ruleSet.rule_set_id || '',
       rule_set_name: (ruleSet.name || '').trim(),
-      category: ruleSet.category || 'composite',
+      category: derivedCat,
       global_params: {
         target_roi: roi,
         target_cpa_basis: gp.target_cpa_basis || 'shop_7d_full_day_aov',
         daily_exclude_limit: limit,
-        verify_delay_seconds: delay,
       },
       pullback_blacklist_vids: cleanBlacklistVids,
       rules: normalizedRules,
@@ -402,15 +410,14 @@ export function safeParseRuleConfigJson(
   fallbackId = ''
 ) {
   const empty = {
-    schema_version: '1.1.0',
+    schema_version: '1.2.0',
     rule_set_id: fallbackId,
     rule_set_name: fallbackName,
     category: fallbackCategory,
     global_params: {
-      target_roi: 8.2,
+      target_roi: null,
       target_cpa_basis: 'shop_7d_full_day_aov',
-      daily_exclude_limit: 100,
-      verify_delay_seconds: 2,
+      daily_exclude_limit: null,
     },
     pullback_blacklist_vids: [],
     rules: [],
@@ -418,10 +425,15 @@ export function safeParseRuleConfigJson(
   if (!rawJson || typeof rawJson !== 'string') return empty;
   try {
     const parsed = JSON.parse(rawJson);
+    const pgp = parsed.global_params || {};
     return {
       ...empty,
       ...parsed,
-      global_params: { ...empty.global_params, ...(parsed.global_params || {}) },
+      global_params: {
+        target_roi: pgp.target_roi ?? null,
+        target_cpa_basis: pgp.target_cpa_basis || 'shop_7d_full_day_aov',
+        daily_exclude_limit: pgp.daily_exclude_limit ?? null,
+      },
       pullback_blacklist_vids: parseBlacklistVids(parsed.pullback_blacklist_vids),
       rules: (parsed.rules || []).map((r) => ({
         ...r,
