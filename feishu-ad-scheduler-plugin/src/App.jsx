@@ -21,6 +21,7 @@ import {
   Settings2,
   Sliders,
   Link2,
+  KeyRound,
 } from 'lucide-react';
 import {
   bitableService,
