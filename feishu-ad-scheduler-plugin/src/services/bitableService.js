@@ -1083,14 +1083,14 @@ class BitableService {
           LOCAL_ASSETS_KEY,
           JSON.stringify(list.map((a) => (a.id === assetObj.id ? { ...clean, id: assetObj.id } : a)))
         );
-        return assetObj.id;
+        return { recordId: assetObj.id, assetId };
       } else {
         const newRecId = uid('local_ast');
         localStorage.setItem(
           LOCAL_ASSETS_KEY,
           JSON.stringify([{ ...clean, id: newRecId }, ...list])
         );
-        return newRecId;
+        return { recordId: newRecId, assetId };
       }
     }
 
@@ -1121,9 +1121,10 @@ class BitableService {
 
     if (assetObj.id) {
       await this.assetTable.setRecord(assetObj.id, { fields });
-      return assetObj.id;
+      return { recordId: assetObj.id, assetId };
     }
-    return await this.assetTable.addRecord({ fields });
+    const newRecId = await this.assetTable.addRecord({ fields });
+    return { recordId: newRecId, assetId };
   }
 
   async toggleAssetEnabled(recordId, enabled) {
@@ -1140,6 +1141,28 @@ class BitableService {
       fields: {
         [this.assetFieldMap.enabled.id]: Boolean(enabled),
         [this.assetFieldMap.updated_at.id]: [{ type: 'text', text: nowStr }],
+      },
+    });
+  }
+
+  async bindTaskAsset(taskRecordId, assetId) {
+    if (!taskRecordId || !assetId) return;
+    const nowStr = formatBeijingNow();
+    if (this.mode === 'local') {
+      const list = await this.listTasks();
+      localStorage.setItem(
+        LOCAL_TASKS_KEY,
+        JSON.stringify(
+          list.map((t) => (t.id === taskRecordId ? { ...t, asset_id: assetId, updated_at: nowStr } : t))
+        )
+      );
+      return;
+    }
+    if (!this.systemFieldMap.asset_id) return;
+    await this.taskTable.setRecord(taskRecordId, {
+      fields: {
+        [this.systemFieldMap.asset_id.id]: [{ type: 'text', text: String(assetId) }],
+        [this.systemFieldMap.updated_at.id]: [{ type: 'text', text: nowStr }],
       },
     });
   }

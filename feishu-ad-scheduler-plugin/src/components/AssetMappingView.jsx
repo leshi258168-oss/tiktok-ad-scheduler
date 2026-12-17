@@ -16,9 +16,27 @@ import ComboInput from './ComboInput.jsx';
 import { ASSET_TABLE_COLUMNS } from '../services/bitableService.js';
 import { validateAssetRecord } from '../utils/assetValidator.js';
 
+function extractTaskBizNames(task, hierarchyFields = []) {
+  const vals = task?.hierarchy_values || {};
+  const byName = {};
+  const ordered = [];
+  hierarchyFields.forEach((hf) => {
+    const v = (vals[hf.field_id] || '').trim();
+    byName[hf.name] = v;
+    ordered.push(v);
+  });
+  return {
+    advertiser_name: byName['广告户'] ?? ordered[0] ?? '',
+    region: byName['站点'] ?? ordered[1] ?? '',
+    campaign_name: byName['广告组'] ?? ordered[2] ?? '',
+    product_name: byName['商品'] ?? ordered[3] ?? '',
+  };
+}
+
 export default function AssetMappingView({
   assets = [],
   tasks = [],
+  hierarchyFields = [],
   missingAssetColumns = [],
   hasAssetTable = true,
   loading = false,
@@ -31,6 +49,7 @@ export default function AssetMappingView({
   const [subView, setSubView] = useState('list'); // list | form
   const [searchText, setSearchText] = useState('');
   const [editingId, setEditingId] = useState(null);
+  const [selectedTaskId, setSelectedTaskId] = useState('');
   const [form, setForm] = useState({
     asset_id: '',
     advertiser_name: '',
@@ -45,6 +64,55 @@ export default function AssetMappingView({
     enabled: true,
     remark: '',
   });
+
+  const taskBizList = useMemo(
+    () =>
+      tasks
+        .map((t) => ({
+          id: t.id,
+          asset_id: t.asset_id || '',
+          ...extractTaskBizNames(t, hierarchyFields),
+        }))
+        .filter((x) => x.advertiser_name || x.region || x.campaign_name || x.product_name),
+    [tasks, hierarchyFields]
+  );
+
+  // 合并「定时编排」与「资产映射」中的业务名，并按当前已填上级字段做级联联想
+  const allCombinedBiz = useMemo(() => {
+    const fromAssets = assets.map((a) => ({
+      advertiser_name: a.advertiser_name || '',
+      region: a.region || '',
+      campaign_name: a.campaign_name || '',
+      product_name: a.product_name || '',
+    }));
+    return [...taskBizList, ...fromAssets];
+  }, [taskBizList, assets]);
+
+  const getScopedOptions = (key) => {
+    const adv = form.advertiser_name.trim();
+    const reg = form.region.trim();
+    const camp = form.campaign_name.trim();
+
+    const scoped = allCombinedBiz.filter((item) => {
+      if (key === 'region' && adv && item.advertiser_name && item.advertiser_name !== adv) return false;
+      if (key === 'campaign_name') {
+        if (adv && item.advertiser_name && item.advertiser_name !== adv) return false;
+        if (reg && item.region && item.region !== reg) return false;
+      }
+      if (key === 'product_name') {
+        if (adv && item.advertiser_name && item.advertiser_name !== adv) return false;
+        if (reg && item.region && item.region !== reg) return false;
+        if (camp && item.campaign_name && item.campaign_name !== camp) return false;
+      }
+      return true;
+    });
+
+    // 级联命中项排在前面，全量已有项兜底
+    return [
+      ...scoped.map((x) => x[key]).filter(Boolean),
+      ...allCombinedBiz.map((x) => x[key]).filter(Boolean),
+    ];
+  };
 
   const usageCountMap = useMemo(() => {
     const map = {};
@@ -83,6 +151,7 @@ export default function AssetMappingView({
 
   const openCreate = () => {
     setEditingId(null);
+    setSelectedTaskId('');
     setForm({
       asset_id: '',
       advertiser_name: '',
@@ -102,6 +171,7 @@ export default function AssetMappingView({
 
   const openEdit = (rec, asCopy = false) => {
     setEditingId(asCopy ? null : rec.id);
+    setSelectedTaskId('');
     setForm({
       asset_id: asCopy ? '' : rec.asset_id,
       advertiser_name: rec.advertiser_name || '',
@@ -119,11 +189,25 @@ export default function AssetMappingView({
     setSubView('form');
   };
 
+  const handlePickFromTask = (taskId) => {
+    setSelectedTaskId(taskId);
+    const hit = taskBizList.find((x) => x.id === taskId);
+    if (!hit) return;
+    setForm((prev) => ({
+      ...prev,
+      advertiser_name: hit.advertiser_name,
+      region: hit.region,
+      campaign_name: hit.campaign_name,
+      product_name: hit.product_name,
+    }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validation.valid) return;
     const ok = await onSaveAsset({
       id: editingId,
+      linkedTaskId: selectedTaskId || '',
       ...validation.normalized,
     });
     if (ok) setSubView('list');
@@ -319,7 +403,7 @@ export default function AssetMappingView({
             <div className="step-head-left">
               <div>
                 <div className="section-title">业务展示名称</div>
-                <div className="section-hint">供定时编排下拉选择，改名不影响底层资产ID绑定</div>
+                <div className="section-hint">已联动「定时编排」已有任务，可直接选任务一键带入或下拉选择</div>
               </div>
             </div>
             <label className="status-toggle-chip">
@@ -335,13 +419,42 @@ export default function AssetMappingView({
             </label>
           </div>
 
+          {taskBizList.length > 0 && (
+            <div className="asset-bind-box">
+              <div className="asset-bind-head">
+                <label className="field-label" style={{ marginBottom: 0 }}>
+                  <Link2 size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                  从已有定时任务一键带入（保存时自动回绑该任务）
+                </label>
+              </div>
+              <div className="select-wrap">
+                <select
+                  value={selectedTaskId}
+                  onChange={(e) => handlePickFromTask(e.target.value)}
+                >
+                  <option value="">选择已有定时编排任务（可选）</option>
+                  {taskBizList.map((tb) => {
+                    const label = [tb.advertiser_name, tb.region, tb.campaign_name, tb.product_name]
+                      .filter(Boolean)
+                      .join(' / ');
+                    return (
+                      <option key={tb.id} value={tb.id}>
+                        {label}{tb.asset_id ? ` [已绑 ${tb.asset_id}]` : ' [未绑定资产]'}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            </div>
+          )}
+
           <div className="grid-2">
             <ComboInput
               label="广告户"
               required
               value={form.advertiser_name}
               onChange={(val) => setForm((p) => ({ ...p, advertiser_name: val }))}
-              options={assets.map((a) => a.advertiser_name)}
+              options={getScopedOptions('advertiser_name')}
               placeholder="选择或输入广告户名"
             />
             <ComboInput
@@ -349,7 +462,7 @@ export default function AssetMappingView({
               required
               value={form.region}
               onChange={(val) => setForm((p) => ({ ...p, region: val }))}
-              options={assets.map((a) => a.region)}
+              options={getScopedOptions('region')}
               placeholder="如：美国 / US"
             />
             <ComboInput
@@ -357,16 +470,16 @@ export default function AssetMappingView({
               required
               value={form.campaign_name}
               onChange={(val) => setForm((p) => ({ ...p, campaign_name: val }))}
-              options={assets.map((a) => a.campaign_name)}
-              placeholder="输入广告组业务名称"
+              options={getScopedOptions('campaign_name')}
+              placeholder="选择或输入广告组名"
             />
             <ComboInput
               label="商品"
               required
               value={form.product_name}
               onChange={(val) => setForm((p) => ({ ...p, product_name: val }))}
-              options={assets.map((a) => a.product_name)}
-              placeholder="输入商品或SKU名称"
+              options={getScopedOptions('product_name')}
+              placeholder="选择或输入商品名"
             />
           </div>
         </section>

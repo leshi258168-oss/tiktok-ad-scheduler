@@ -287,10 +287,25 @@ export default function App() {
   const handleSaveAsset = async (payload) => {
     setSaving(true);
     try {
-      await bitableService.saveAsset(payload);
-      const list = await bitableService.listAssets();
-      setAssets(list);
-      showToast(payload.id ? '资产映射已更新' : '已新增资产映射');
+      const saved = await bitableService.saveAsset(payload);
+      let boundBack = false;
+      if (payload.linkedTaskId && saved?.assetId) {
+        await bitableService.bindTaskAsset(payload.linkedTaskId, saved.assetId);
+        boundBack = true;
+      }
+      const [assetList, taskList] = await Promise.all([
+        bitableService.listAssets(),
+        boundBack ? bitableService.listTasks() : Promise.resolve(null),
+      ]);
+      setAssets(assetList);
+      if (taskList) setTasks(taskList);
+      showToast(
+        boundBack
+          ? '资产已保存，并自动绑定至对应定时任务'
+          : payload.id
+          ? '资产映射已更新'
+          : '已新增资产映射'
+      );
       return true;
     } catch (err) {
       showToast(`保存失败：${err?.message || '未知错误'}`, 'error');
@@ -760,6 +775,7 @@ export default function App() {
         <AssetMappingView
           assets={assets}
           tasks={tasks}
+          hierarchyFields={hierarchyFields}
           hasAssetTable={hasAssetTable}
           missingAssetColumns={missingAssetColumns}
           loading={loading}
