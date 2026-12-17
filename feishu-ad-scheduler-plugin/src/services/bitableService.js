@@ -619,16 +619,15 @@ class BitableService {
     if (!this.assetTable) {
       const { tableId } = await bitable.base.addTable({
         name: ASSET_TABLE_NAME,
-        fields: ASSET_TABLE_COLUMNS.map((c) => ({ type: c.type, name: c.name })),
+        fields: [{ type: FieldType.Text, name: ASSET_TABLE_COLUMNS[0].name }],
       });
       this.assetTable = await bitable.base.getTableById(tableId);
-    } else {
-      const metas = await this.assetTable.getFieldMetaList();
-      const byName = new Map(metas.map((f) => [f.name.trim(), f]));
-      for (const col of ASSET_TABLE_COLUMNS) {
-        if (!findColMeta(byName, col)) {
-          await this.assetTable.addField({ type: col.type, name: col.name });
-        }
+    }
+    const metas = await this.assetTable.getFieldMetaList();
+    const byName = new Map(metas.map((f) => [f.name.trim(), f]));
+    for (const col of ASSET_TABLE_COLUMNS) {
+      if (!findColMeta(byName, col)) {
+        await this.assetTable.addField({ type: col.type, name: col.name });
       }
     }
     return await this.reloadAssetSchema();

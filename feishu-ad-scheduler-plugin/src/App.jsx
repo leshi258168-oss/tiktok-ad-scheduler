@@ -91,6 +91,8 @@ export default function App() {
   const [missingSystemColumns, setMissingSystemColumns] = useState([]);
   const [missingRuleColumns, setMissingRuleColumns] = useState([]);
   const [hasRuleTable, setHasRuleTable] = useState(true);
+  const [missingAssetColumns, setMissingAssetColumns] = useState([]);
+  const [hasAssetTable, setHasAssetTable] = useState(true);
   const [hierarchyFields, setHierarchyFields] = useState([]);
   const [allTextFields, setAllTextFields] = useState([]);
   const [isOwner, setIsOwner] = useState(false);
@@ -133,24 +135,29 @@ export default function App() {
     if ('isOwner' in res) setIsOwner(Boolean(res.isOwner));
     if ('hasRuleTable' in res) setHasRuleTable(Boolean(res.hasRuleTable));
     if ('missingRuleColumns' in res) setMissingRuleColumns(res.missingRuleColumns || []);
+    if ('hasAssetTable' in res) setHasAssetTable(Boolean(res.hasAssetTable));
+    if ('missingAssetColumns' in res) setMissingAssetColumns(res.missingAssetColumns || []);
   };
 
   const loadAllData = async (reloadMeta = false) => {
     setLoading(true);
     try {
       if (reloadMeta) {
-        const [tMeta, rMeta] = await Promise.all([
+        const [tMeta, rMeta, aMeta] = await Promise.all([
           bitableService.reloadTaskSchema(),
           bitableService.reloadRuleSchema(),
+          bitableService.reloadAssetSchema(),
         ]);
-        applySchemaState({ ...tMeta, ...rMeta });
+        applySchemaState({ ...tMeta, ...rMeta, ...aMeta });
       }
-      const [taskList, ruleList] = await Promise.all([
+      const [taskList, ruleList, assetList] = await Promise.all([
         bitableService.listTasks(),
         bitableService.listRules(),
+        bitableService.listAssets(),
       ]);
       setTasks(taskList);
       setRules(ruleList);
+      setAssets(assetList);
     } catch (err) {
       showToast(`读取表格失败：${err?.message || '未知错误'}`, 'error');
     } finally {
@@ -688,7 +695,7 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            title={activeTab === 'rules' ? '预览策略 JSON' : '预览定时编排 JSON'}
+            title={activeTab === 'assets' ? '预览资产映射 JSON' : activeTab === 'rules' ? '预览策略 JSON' : '预览定时编排 JSON'}
             onClick={() => setShowJsonModal(true)}
           >
             <Code2 size={15} />
@@ -727,6 +734,18 @@ export default function App() {
           <Sliders size={14} />
           <span>策略引擎</span>
           <em className="nav-count">{rules.length}</em>
+        </button>
+        <button
+          type="button"
+          className={`nav-tab-btn ${activeTab === 'assets' ? 'is-active' : ''}`}
+          onClick={() => {
+            setActiveTab('assets');
+            setView('list');
+          }}
+        >
+          <KeyRound size={14} />
+          <span>资产映射</span>
+          <em className="nav-count">{assets.length}</em>
         </button>
       </nav>
 
@@ -1361,7 +1380,7 @@ export default function App() {
         <div className="modal-mask" onClick={() => setShowJsonModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>{activeTab === 'rules' ? '策略引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
+              <span>{activeTab === 'assets' ? '资产映射 JSON 预览' : activeTab === 'rules' ? '策略引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
               <div className="modal-head-ops">
                 <button type="button" className="btn-secondary sm" onClick={handleCopyJson}>
                   {copiedJson ? <Check size={13} /> : <Copy size={13} />}

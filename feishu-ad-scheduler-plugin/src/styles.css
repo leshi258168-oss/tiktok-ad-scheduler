@@ -2294,3 +2294,7 @@ body,
   border-radius: 7px;
   padding: 4px 8px;
 }
+
+.nav-tabs-bar {
+  grid-template-columns: repeat(3, 1fr);
+}
