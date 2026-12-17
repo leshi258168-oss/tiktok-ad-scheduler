@@ -40,6 +40,8 @@ import TimelineBar from './components/TimelineBar.jsx';
 import SlotsGroupEditor from './components/SlotsGroupEditor.jsx';
 import FieldConfigModal from './components/FieldConfigModal.jsx';
 import RuleEngineView from './components/RuleEngineView.jsx';
+import AssetMappingView from './components/AssetMappingView.jsx';
+import { formatAssetDisplayName } from './utils/assetValidator.js';
 
 function makeEmptySlot(start = '07:00', end = '10:00', interval = 10) {
   return {
@@ -83,7 +85,7 @@ function makeEmptyDateRange(existingRanges = []) {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('tasks'); // tasks | rules
+  const [activeTab, setActiveTab] = useState('tasks'); // tasks | rules | assets
   const [mode, setMode] = useState('loading');
   const [missingSystemColumns, setMissingSystemColumns] = useState([]);
   const [missingRuleColumns, setMissingRuleColumns] = useState([]);
@@ -94,6 +96,7 @@ export default function App() {
 
   const [tasks, setTasks] = useState([]);
   const [rules, setRules] = useState([]);
+  const [assets, setAssets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
@@ -111,6 +114,7 @@ export default function App() {
   const [editingId, setEditingId] = useState(null);
   const [formValues, setFormValues] = useState({});
   const [selectedRuleId, setSelectedRuleId] = useState('');
+  const [selectedAssetId, setSelectedAssetId] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [scheduleType, setScheduleType] = useState('daily');
   const [dailySlots, setDailySlots] = useState([makeEmptySlot('07:00', '10:00', 10)]);
@@ -167,6 +171,12 @@ export default function App() {
     rules.forEach((r) => m.set(r.rule_set_id, r));
     return m;
   }, [rules]);
+
+  const assetMapById = useMemo(() => {
+    const m = new Map();
+    assets.forEach((a) => m.set(a.asset_id, a));
+    return m;
+  }, [assets]);
 
   const handleInitTaskSchema = async () => {
     setSaving(true);
@@ -248,6 +258,86 @@ export default function App() {
     } catch (err) {
       showToast(`删除规则失败：${err?.message || '未知错误'}`, 'error');
     }
+  };
+
+  const handleInitAssetTable = async () => {
+    setSaving(true);
+    try {
+      const res = await bitableService.ensureAssetSchema();
+      setHasAssetTable(res.hasAssetTable);
+      setMissingAssetColumns(res.missingAssetColumns || []);
+      const list = await bitableService.listAssets();
+      setAssets(list);
+      showToast('资产映射表已初始化');
+    } catch (err) {
+      showToast(`初始化失败：${err?.message || '请检查表格编辑权限'}`, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAsset = async (payload) => {
+    setSaving(true);
+    try {
+      await bitableService.saveAsset(payload);
+      const list = await bitableService.listAssets();
+      setAssets(list);
+      showToast(payload.id ? '资产映射已更新' : '已新增资产映射');
+      return true;
+    } catch (err) {
+      showToast(`保存失败：${err?.message || '未知错误'}`, 'error');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleAsset = async (rec) => {
+    try {
+      await bitableService.toggleAssetEnabled(rec.id, !rec.enabled);
+      setAssets((prev) =>
+        prev.map((a) => (a.id === rec.id ? { ...a, enabled: !a.enabled } : a))
+      );
+    } catch (err) {
+      showToast(`状态更新失败：${err?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  const handleDeleteAsset = async (rec) => {
+    try {
+      await bitableService.deleteAsset(rec.id);
+      setAssets((prev) => prev.filter((a) => a.id !== rec.id));
+      showToast('资产映射已删除');
+    } catch (err) {
+      showToast(`删除失败：${err?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  const handleSelectAssetInTask = (assetId) => {
+    setSelectedAssetId(assetId);
+    const asset = assetMapById.get(assetId);
+    if (!asset) return;
+    // 自动把资产里的 4 个业务展示名回填到对应层级字段
+    const byColName = {
+      广告户: asset.advertiser_name,
+      站点: asset.region,
+      广告组: asset.campaign_name,
+      商品: asset.product_name,
+    };
+    const fallbackOrder = [
+      asset.advertiser_name,
+      asset.region,
+      asset.campaign_name,
+      asset.product_name,
+    ];
+    setFormValues((prev) => {
+      const next = { ...prev };
+      hierarchyFields.forEach((hf, idx) => {
+        const mapped = byColName[hf.name] ?? fallbackOrder[idx];
+        if (mapped) next[hf.field_id] = mapped;
+      });
+      return next;
+    });
   };
 
   // ==================== 定时编排列表与表单 ====================
@@ -369,6 +459,7 @@ export default function App() {
     });
     setFormValues(initialVals);
     setSelectedRuleId(rules.find((r) => r.enabled)?.rule_set_id || '');
+    setSelectedAssetId('');
     setEnabled(true);
     setScheduleType('daily');
     setDailySlots([makeEmptySlot('07:00', '10:00', 10)]);
@@ -385,6 +476,7 @@ export default function App() {
     });
     setFormValues(initialVals);
     setSelectedRuleId(task.rule_set_id || '');
+    setSelectedAssetId(asCopy ? '' : task.asset_id || '');
     setEnabled(task.enabled ?? true);
 
     const sch = task.schedule || { schedule_type: 'daily', time_slots: [] };
@@ -473,6 +565,7 @@ export default function App() {
       await bitableService.saveTask({
         id: editingId,
         hierarchy_values: cleanHierarchyValues,
+        asset_id: selectedAssetId || '',
         rule_set_id: selectedRuleId || '',
         rule_set_name: matchedRule?.name || '',
         enabled,
@@ -515,6 +608,9 @@ export default function App() {
   };
 
   const exportJsonText = useMemo(() => {
+    if (activeTab === 'assets') {
+      return JSON.stringify(assets, null, 2);
+    }
     if (activeTab === 'rules') {
       return JSON.stringify(
         rules.map((r) => ({
@@ -527,7 +623,7 @@ export default function App() {
       );
     }
     return JSON.stringify(buildExportPayload(tasks, hierarchyFields), null, 2);
-  }, [activeTab, tasks, rules, hierarchyFields]);
+  }, [activeTab, tasks, rules, assets, hierarchyFields]);
 
   const handleCopyJson = async () => {
     try {
@@ -545,6 +641,7 @@ export default function App() {
   }, [hierarchyFields]);
 
   const selectedRuleObj = ruleMapById.get(selectedRuleId);
+  const selectedAssetObj = assetMapById.get(selectedAssetId);
 
   return (
     <div className="app-shell">
@@ -572,7 +669,7 @@ export default function App() {
                 {mode === 'feishu' ? '已连接飞书' : mode === 'local' ? '本地预览' : '连接中'}
               </span>
             </div>
-            <div className="topbar-sub">北京时间 (UTC+8) · 定时调度 & 策略引擎</div>
+            <div className="topbar-sub">北京时间 (UTC+8) · 编排 / 策略 / 资产映射</div>
           </div>
         </div>
 
@@ -639,7 +736,20 @@ export default function App() {
         </div>
       )}
 
-      {activeTab === 'rules' ? (
+      {activeTab === 'assets' ? (
+        <AssetMappingView
+          assets={assets}
+          tasks={tasks}
+          hasAssetTable={hasAssetTable}
+          missingAssetColumns={missingAssetColumns}
+          loading={loading}
+          saving={saving}
+          onInitAssetTable={handleInitAssetTable}
+          onSaveAsset={handleSaveAsset}
+          onToggleAsset={handleToggleAsset}
+          onDeleteAsset={handleDeleteAsset}
+        />
+      ) : activeTab === 'rules' ? (
         <RuleEngineView
           rules={rules}
           tasks={tasks}
@@ -774,6 +884,7 @@ export default function App() {
                   : '未命名';
                 const liveRule = ruleMapById.get(task.rule_set_id);
                 const displayRuleName = liveRule?.name || task.rule_set_name;
+                const liveAsset = assetMapById.get(task.asset_id);
 
                 return (
                   <article key={task.id} className={`task-card ${!task.enabled ? 'is-disabled' : ''}`}>
@@ -818,13 +929,25 @@ export default function App() {
                         </label>
                       </div>
 
-                      <div className={`bound-rule-bar ${displayRuleName ? '' : 'is-unbound'}`}>
-                        <Link2 size={12} />
-                        <span>
-                          {displayRuleName
-                            ? `执行策略：${displayRuleName}`
-                            : '未关联执行策略（点击编辑选择）'}
-                        </span>
+                      <div className="bound-bars-stack">
+                        <div className={`bound-rule-bar ${liveAsset ? 'is-asset-bound' : 'is-unbound'}`}>
+                          <KeyRound size={12} />
+                          <span>
+                            {liveAsset
+                              ? `已绑定资产：${liveAsset.asset_id}（camp: ${liveAsset.campaign_id}）`
+                              : task.asset_id
+                              ? `已绑定资产：${task.asset_id}`
+                              : '未绑定资产ID（点击编辑关联 TikTok ID）'}
+                          </span>
+                        </div>
+                        <div className={`bound-rule-bar ${displayRuleName ? '' : 'is-unbound'}`}>
+                          <Link2 size={12} />
+                          <span>
+                            {displayRuleName
+                              ? `执行策略：${displayRuleName}`
+                              : '未关联执行策略（点击编辑选择）'}
+                          </span>
+                        </div>
                       </div>
 
                       {!isDateRanges ? (
@@ -930,6 +1053,40 @@ export default function App() {
                     <span className="slider" />
                   </span>
                 </label>
+              </div>
+
+              <div className="asset-bind-box">
+                <div className="asset-bind-head">
+                  <label className="field-label" style={{ marginBottom: 0 }}>
+                    关联资产映射（推荐：选中后自动填充下方名称并绑定 TikTok ID）
+                  </label>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => setActiveTab('assets')}
+                  >
+                    <KeyRound size={12} /> 管理资产
+                  </button>
+                </div>
+                <div className="select-wrap">
+                  <select
+                    value={selectedAssetId}
+                    onChange={(e) => handleSelectAssetInTask(e.target.value)}
+                  >
+                    <option value="">暂不绑定资产（仅手填业务名）</option>
+                    {assets.map((a) => (
+                      <option key={a.id} value={a.asset_id}>
+                        {formatAssetDisplayName(a)} [{a.asset_id}]{a.enabled ? '' : '（已停用）'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {selectedAssetObj && (
+                  <div className="bound-asset-preview mono-num">
+                    adv: {selectedAssetObj.advertiser_id} · store: {selectedAssetObj.store_id} · camp: {selectedAssetObj.campaign_id} · spu: {selectedAssetObj.spu_id}
+                    {selectedAssetObj.feishu_chat_id ? ` · 群: ${selectedAssetObj.feishu_chat_id}` : ''}
+                  </div>
+                )}
               </div>
 
               <div className="grid-2">

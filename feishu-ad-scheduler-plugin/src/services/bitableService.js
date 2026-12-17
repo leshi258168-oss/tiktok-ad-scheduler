@@ -19,6 +19,23 @@ export const SYSTEM_COLUMNS = [
   { key: 'updated_at', name: '更新时间', aliases: ['更新时间'], type: FieldType.Text },
   { key: 'rule_set_id', name: '关联策略ID', aliases: ['关联策略ID', '关联规则ID'], type: FieldType.Text, optionalInit: true },
   { key: 'rule_set_name', name: '关联策略名称', aliases: ['关联策略名称', '关联规则名称'], type: FieldType.Text, optionalInit: true },
+  { key: 'asset_id', name: '关联资产ID', aliases: ['关联资产ID'], type: FieldType.Text, optionalInit: true },
+];
+
+export const ASSET_TABLE_COLUMNS = [
+  { key: 'asset_id', name: '资产ID', aliases: ['资产ID'], type: FieldType.Text },
+  { key: 'advertiser_name', name: '广告户', aliases: ['广告户'], type: FieldType.Text },
+  { key: 'region', name: '站点', aliases: ['站点'], type: FieldType.Text },
+  { key: 'campaign_name', name: '广告组', aliases: ['广告组'], type: FieldType.Text },
+  { key: 'product_name', name: '商品', aliases: ['商品'], type: FieldType.Text },
+  { key: 'advertiser_id', name: 'advertiser_id', aliases: ['advertiser_id'], type: FieldType.Text },
+  { key: 'store_id', name: 'store_id', aliases: ['store_id'], type: FieldType.Text },
+  { key: 'campaign_id', name: 'campaign_id', aliases: ['campaign_id'], type: FieldType.Text },
+  { key: 'spu_id', name: 'spu_id', aliases: ['spu_id'], type: FieldType.Text },
+  { key: 'feishu_chat_id', name: 'feishu_chat_id', aliases: ['feishu_chat_id', '通知群ID'], type: FieldType.Text },
+  { key: 'enabled', name: '启用状态', aliases: ['启用状态'], type: FieldType.Checkbox },
+  { key: 'remark', name: '备注', aliases: ['备注'], type: FieldType.Text },
+  { key: 'updated_at', name: '更新时间', aliases: ['更新时间'], type: FieldType.Text },
 ];
 
 export const RULE_TABLE_COLUMNS = [
@@ -35,12 +52,14 @@ export const DEFAULT_HIERARCHY_NAMES = ['广告户', '站点', '广告组', '商
 const TASK_TABLE_PREFERRED_NAME = '定时编排';
 const RULE_TABLE_NAMES = ['策略引擎', '规则引擎'];
 const RULE_TABLE_PRIMARY_NAME = '策略引擎';
+const ASSET_TABLE_NAME = '资产映射';
 const CONFIG_TABLE_NAME = '_编排配置';
 const CONFIG_KEY_PREFIX = 'schema_v1_';
 
-const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v6';
-const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v6';
-const LOCAL_RULES_KEY = 'feishu_ad_scheduler_rules_v6';
+const LOCAL_TASKS_KEY = 'feishu_ad_scheduler_tasks_v8';
+const LOCAL_CONFIG_KEY = 'feishu_ad_scheduler_config_v8';
+const LOCAL_RULES_KEY = 'feishu_ad_scheduler_rules_v8';
+const LOCAL_ASSETS_KEY = 'feishu_ad_scheduler_assets_v8';
 
 function findColMeta(byName, col) {
   const candidates = col.aliases || [col.name];
@@ -75,17 +94,37 @@ function makeDemoRuleRecord() {
   };
 }
 
+const DEMO_SEED_ASSETS = [
+  {
+    id: 'demo_ast_01',
+    asset_id: 'ast_demo01',
+    advertiser_name: '示例广告户A',
+    region: 'US',
+    campaign_name: '示例广告组-01',
+    product_name: 'SKU-001',
+    advertiser_id: '7100000000000000001',
+    store_id: '7200000000000000001',
+    campaign_id: '1800000000000000001',
+    spu_id: '1700000000000000001',
+    feishu_chat_id: 'oc_demo_chat_001',
+    enabled: true,
+    remark: '本地预览示例资产',
+    updated_at: '2026-12-17 10:00:00',
+  },
+];
+
 const DEMO_SEED_TASKS = [
   {
     id: 'demo_rec_01',
     hierarchy_values: {
-      fld_demo_1: '吸尘器',
-      fld_demo_2: '美国',
-      fld_demo_3: '链接1-26.8.31',
-      fld_demo_4: 'SKU-10086',
+      fld_demo_1: '示例广告户A',
+      fld_demo_2: 'US',
+      fld_demo_3: '示例广告组-01',
+      fld_demo_4: 'SKU-001',
     },
+    asset_id: 'ast_demo01',
     rule_set_id: 'stg_gmv_v32',
-    rule_set_name: 'GMV Max-美国完整策略 v3.2',
+    rule_set_name: 'GMV Max 策略模板',
     enabled: true,
     schedule: {
       schedule_type: 'daily',
@@ -96,7 +135,7 @@ const DEMO_SEED_TASKS = [
       date_ranges: [],
     },
     summary: '[每天] 07:00-10:00(10m) | 12:00-14:00(20m)',
-    updated_at: '2026-12-15 10:05:00',
+    updated_at: '2026-12-17 10:05:00',
   },
 ];
 
@@ -158,10 +197,12 @@ class BitableService {
     this.taskTable = null;
     this.taskTableId = '';
     this.ruleTable = null;
+    this.assetTable = null;
     this.currentUserId = '';
     this.ownerUserId = '';
     this.systemFieldMap = {};
     this.ruleFieldMap = {};
+    this.assetFieldMap = {};
     this.hierarchyFields = [];
     this.allTextFields = [];
   }
@@ -199,6 +240,7 @@ class BitableService {
     const tables = await bitable.base.getTableList();
     let taskTbl = null;
     let ruleTbl = null;
+    let assetTbl = null;
     let firstOther = null;
 
     const named = [];
@@ -214,7 +256,14 @@ class BitableService {
         ruleTbl = t;
       } else if (name === RULE_TABLE_NAMES[1] && !ruleTbl) {
         ruleTbl = t;
-      } else if (name !== CONFIG_TABLE_NAME && !RULE_TABLE_NAMES.includes(name) && !firstOther) {
+      } else if (name === ASSET_TABLE_NAME) {
+        assetTbl = t;
+      } else if (
+        name !== CONFIG_TABLE_NAME &&
+        !RULE_TABLE_NAMES.includes(name) &&
+        name !== ASSET_TABLE_NAME &&
+        !firstOther
+      ) {
         firstOther = t;
       }
     }
@@ -222,6 +271,7 @@ class BitableService {
     this.taskTable = taskTbl || firstOther || (await bitable.base.getActiveTable());
     this.taskTableId = this.taskTable?.id || 'default';
     this.ruleTable = ruleTbl;
+    this.assetTable = assetTbl;
   }
 
   async init() {
@@ -237,10 +287,12 @@ class BitableService {
         await this._resolveTables();
         const taskSchema = await this.reloadTaskSchema();
         const ruleSchema = await this.reloadRuleSchema();
+        const assetSchema = await this.reloadAssetSchema();
         return {
           mode: 'feishu',
           ...taskSchema,
           ...ruleSchema,
+          ...assetSchema,
         };
       }
     } catch {
@@ -255,6 +307,9 @@ class BitableService {
     if (!localStorage.getItem(LOCAL_RULES_KEY)) {
       localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify([makeDemoRuleRecord()]));
     }
+    if (!localStorage.getItem(LOCAL_ASSETS_KEY)) {
+      localStorage.setItem(LOCAL_ASSETS_KEY, JSON.stringify(DEMO_SEED_ASSETS));
+    }
     if (!localStorage.getItem(LOCAL_TASKS_KEY)) {
       localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(DEMO_SEED_TASKS));
     }
@@ -267,6 +322,8 @@ class BitableService {
       missingSystemColumns: [],
       missingRuleColumns: [],
       hasRuleTable: true,
+      missingAssetColumns: [],
+      hasAssetTable: true,
       hierarchyFields: this.hierarchyFields,
       allTextFields: this.allTextFields,
       isOwner: true,
@@ -529,6 +586,54 @@ class BitableService {
     return await this.reloadRuleSchema();
   }
 
+  async reloadAssetSchema() {
+    if (this.mode === 'local') {
+      return { hasAssetTable: true, missingAssetColumns: [] };
+    }
+    this.assetTable = await this._findTableByName(ASSET_TABLE_NAME);
+    if (!this.assetTable) {
+      this.assetFieldMap = {};
+      return {
+        hasAssetTable: false,
+        missingAssetColumns: ASSET_TABLE_COLUMNS.map((c) => c.name),
+      };
+    }
+    const metas = await this.assetTable.getFieldMetaList();
+    const byName = new Map(metas.map((f) => [f.name.trim(), f]));
+    this.assetFieldMap = {};
+    const missingAssetColumns = [];
+    for (const col of ASSET_TABLE_COLUMNS) {
+      const found = findColMeta(byName, col);
+      if (found) {
+        this.assetFieldMap[col.key] = found;
+      } else {
+        missingAssetColumns.push(col.name);
+      }
+    }
+    return { hasAssetTable: true, missingAssetColumns };
+  }
+
+  async ensureAssetSchema() {
+    if (this.mode !== 'feishu') return { hasAssetTable: true, missingAssetColumns: [] };
+    this.assetTable = await this._findTableByName(ASSET_TABLE_NAME);
+    if (!this.assetTable) {
+      const { tableId } = await bitable.base.addTable({
+        name: ASSET_TABLE_NAME,
+        fields: ASSET_TABLE_COLUMNS.map((c) => ({ type: c.type, name: c.name })),
+      });
+      this.assetTable = await bitable.base.getTableById(tableId);
+    } else {
+      const metas = await this.assetTable.getFieldMetaList();
+      const byName = new Map(metas.map((f) => [f.name.trim(), f]));
+      for (const col of ASSET_TABLE_COLUMNS) {
+        if (!findColMeta(byName, col)) {
+          await this.assetTable.addField({ type: col.type, name: col.name });
+        }
+      }
+    }
+    return await this.reloadAssetSchema();
+  }
+
   async saveHierarchyConfig(items) {
     if (!this.isOwner()) {
       throw new Error('仅表格创建者可修改编排字段配置');
@@ -619,6 +724,9 @@ class BitableService {
         const rule_set_name = this.systemFieldMap.rule_set_name
           ? extractText(fields[this.systemFieldMap.rule_set_name.id])
           : '';
+        const asset_id = this.systemFieldMap.asset_id
+          ? extractText(fields[this.systemFieldMap.asset_id.id])
+          : '';
 
         if (!hasAnyBiz && !slotsRaw) continue;
 
@@ -626,6 +734,7 @@ class BitableService {
         tasks.push({
           id: rec.recordId,
           hierarchy_values,
+          asset_id,
           rule_set_id,
           rule_set_name,
           enabled: Boolean(enabledVal),
@@ -689,6 +798,12 @@ class BitableService {
       fields[this.systemFieldMap.rule_set_name.id] = makeVal(
         this.systemFieldMap.rule_set_name.type,
         task.rule_set_name || ''
+      );
+    }
+    if (this.systemFieldMap.asset_id) {
+      fields[this.systemFieldMap.asset_id.id] = makeVal(
+        this.systemFieldMap.asset_id.type,
+        task.asset_id || ''
       );
     }
 
@@ -884,6 +999,161 @@ class BitableService {
     }
     await this.ruleTable.deleteRecord(recordId);
   }
+
+  // ==================== 资产映射 CRUD ====================
+
+  async listAssets() {
+    if (this.mode === 'local') {
+      try {
+        return JSON.parse(localStorage.getItem(LOCAL_ASSETS_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+    if (!this.assetTable || Object.keys(this.assetFieldMap).length < ASSET_TABLE_COLUMNS.length) {
+      return [];
+    }
+
+    const assets = [];
+    let pageToken = undefined;
+    let hasMore = true;
+
+    while (hasMore) {
+      const res = await this.assetTable.getRecords({ pageSize: 500, pageToken });
+      for (const rec of res?.records || []) {
+        const fields = rec.fields || {};
+        const getVal = (key) =>
+          this.assetFieldMap[key] ? extractText(fields[this.assetFieldMap[key].id]) : '';
+        const asset_id = getVal('asset_id');
+        const advertiser_name = getVal('advertiser_name');
+        const region = getVal('region');
+        const campaign_name = getVal('campaign_name');
+        const product_name = getVal('product_name');
+        const advertiser_id = getVal('advertiser_id');
+        const store_id = getVal('store_id');
+        const campaign_id = getVal('campaign_id');
+        const spu_id = getVal('spu_id');
+        const feishu_chat_id = getVal('feishu_chat_id');
+        const remark = getVal('remark');
+        const updated_at = getVal('updated_at');
+        const enabledVal = this.assetFieldMap.enabled
+          ? fields[this.assetFieldMap.enabled.id]
+          : true;
+
+        if (!asset_id && !advertiser_name && !campaign_id && !spu_id) continue;
+
+        assets.push({
+          id: rec.recordId,
+          asset_id: asset_id || rec.recordId,
+          advertiser_name,
+          region,
+          campaign_name,
+          product_name,
+          advertiser_id,
+          store_id,
+          campaign_id,
+          spu_id,
+          feishu_chat_id,
+          enabled: Boolean(enabledVal),
+          remark,
+          updated_at,
+        });
+      }
+      hasMore = Boolean(res?.hasMore && res?.pageToken);
+      pageToken = res?.pageToken;
+    }
+    return assets;
+  }
+
+  async saveAsset(assetObj) {
+    const assetId =
+      assetObj.asset_id ||
+      `ast_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+    const nowStr = formatBeijingNow();
+    const clean = {
+      ...assetObj,
+      asset_id: assetId,
+      enabled: Boolean(assetObj.enabled),
+      updated_at: nowStr,
+    };
+
+    if (this.mode === 'local') {
+      const list = await this.listAssets();
+      if (assetObj.id) {
+        localStorage.setItem(
+          LOCAL_ASSETS_KEY,
+          JSON.stringify(list.map((a) => (a.id === assetObj.id ? { ...clean, id: assetObj.id } : a)))
+        );
+        return assetObj.id;
+      } else {
+        const newRecId = uid('local_ast');
+        localStorage.setItem(
+          LOCAL_ASSETS_KEY,
+          JSON.stringify([{ ...clean, id: newRecId }, ...list])
+        );
+        return newRecId;
+      }
+    }
+
+    const makeVal = (fieldType, str) =>
+      fieldType === FieldType.Text ? [{ type: 'text', text: String(str ?? '') }] : String(str ?? '');
+
+    const fields = {};
+    const setText = (key, val) => {
+      if (this.assetFieldMap[key]) {
+        fields[this.assetFieldMap[key].id] = makeVal(this.assetFieldMap[key].type, val);
+      }
+    };
+    setText('asset_id', assetId);
+    setText('advertiser_name', clean.advertiser_name);
+    setText('region', clean.region);
+    setText('campaign_name', clean.campaign_name);
+    setText('product_name', clean.product_name);
+    setText('advertiser_id', clean.advertiser_id);
+    setText('store_id', clean.store_id);
+    setText('campaign_id', clean.campaign_id);
+    setText('spu_id', clean.spu_id);
+    setText('feishu_chat_id', clean.feishu_chat_id);
+    setText('remark', clean.remark);
+    setText('updated_at', nowStr);
+    if (this.assetFieldMap.enabled) {
+      fields[this.assetFieldMap.enabled.id] = Boolean(clean.enabled);
+    }
+
+    if (assetObj.id) {
+      await this.assetTable.setRecord(assetObj.id, { fields });
+      return assetObj.id;
+    }
+    return await this.assetTable.addRecord({ fields });
+  }
+
+  async toggleAssetEnabled(recordId, enabled) {
+    const nowStr = formatBeijingNow();
+    if (this.mode === 'local') {
+      const list = await this.listAssets();
+      localStorage.setItem(
+        LOCAL_ASSETS_KEY,
+        JSON.stringify(list.map((a) => (a.id === recordId ? { ...a, enabled: Boolean(enabled), updated_at: nowStr } : a)))
+      );
+      return;
+    }
+    await this.assetTable.setRecord(recordId, {
+      fields: {
+        [this.assetFieldMap.enabled.id]: Boolean(enabled),
+        [this.assetFieldMap.updated_at.id]: [{ type: 'text', text: nowStr }],
+      },
+    });
+  }
+
+  async deleteAsset(recordId) {
+    if (this.mode === 'local') {
+      const list = await this.listAssets();
+      localStorage.setItem(LOCAL_ASSETS_KEY, JSON.stringify(list.filter((a) => a.id !== recordId)));
+      return;
+    }
+    await this.assetTable.deleteRecord(recordId);
+  }
 }
 
 export const bitableService = new BitableService();
+
