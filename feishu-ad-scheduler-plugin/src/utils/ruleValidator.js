@@ -146,7 +146,7 @@ export function makeGmvMaxTemplate() {
     name: 'GMV Max-美国完整策略 v3.2',
     enabled: true,
     global_params: {
-      target_roi: 8.2,
+      target_roi: null,
       target_cpa_basis: 'shop_7d_full_day_aov',
       daily_exclude_limit: 100,
     },
@@ -266,9 +266,6 @@ export function formatRuleSetSummary(config) {
   if (!config) return '';
   const gp = config.global_params || {};
   const headBits = [];
-  if (gp.target_roi !== null && gp.target_roi !== undefined && gp.target_roi !== '') {
-    headBits.push(`ROI:${gp.target_roi}`);
-  }
   if (gp.daily_exclude_limit !== null && gp.daily_exclude_limit !== undefined && gp.daily_exclude_limit !== '') {
     headBits.push(`排除上限:${gp.daily_exclude_limit}/日`);
   }
@@ -319,15 +316,6 @@ export function validateRuleSet(ruleSet) {
     errors.push('请填写策略名称');
   }
   const gp = ruleSet?.global_params || {};
-
-  const roiBlank = gp.target_roi === '' || gp.target_roi === null || gp.target_roi === undefined;
-  let roi = null;
-  if (!roiBlank) {
-    roi = Number(gp.target_roi);
-    if (!Number.isFinite(roi) || roi <= 0) {
-      errors.push('全局参数「目标 ROI」必须大于 0');
-    }
-  }
 
   const limitBlank =
     gp.daily_exclude_limit === '' ||
@@ -471,7 +459,7 @@ export function validateRuleSet(ruleSet) {
       rule_set_name: (ruleSet.name || '').trim(),
       category: derivedCat,
       global_params: {
-        target_roi: roi,
+        target_roi: null,
         target_cpa_basis: gp.target_cpa_basis || 'shop_7d_full_day_aov',
         daily_exclude_limit: limit,
       },

@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Database,
@@ -61,6 +63,16 @@ export default function RuleEngineView({
   const [blacklistVids, setBlacklistVids] = useState([]);
   const [vidDraft, setVidDraft] = useState('');
   const [nextDayRestore, setNextDayRestore] = useState(() => makeDefaultNextDayRestore(false));
+  const [expandedStrategyMap, setExpandedStrategyMap] = useState({});
+  const [expandedSubRuleMap, setExpandedSubRuleMap] = useState({});
+
+  const toggleStrategyExpand = (id) => {
+    setExpandedStrategyMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleSubRuleExpand = (id) => {
+    setExpandedSubRuleMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const usageCountMap = useMemo(() => {
     const map = {};
@@ -97,12 +109,13 @@ export default function RuleEngineView({
     setEditingId(null);
     setRuleSetId('');
     setVidDraft('');
+    setExpandedSubRuleMap({});
     if (useTemplate) {
       const tpl = makeGmvMaxTemplate();
       setName(tpl.name);
       setEnabled(true);
       setGlobalParams({
-        target_roi: tpl.global_params.target_roi ?? '',
+        target_roi: '',
         target_cpa_basis: tpl.global_params.target_cpa_basis || 'shop_7d_full_day_aov',
         daily_exclude_limit: tpl.global_params.daily_exclude_limit ?? '',
       });
@@ -131,10 +144,11 @@ export default function RuleEngineView({
     setRuleSetId(asCopy ? '' : rec.rule_set_id);
     setName(asCopy ? `${rec.name} - 副本` : rec.name);
     setEnabled(rec.enabled ?? true);
+    setExpandedSubRuleMap({});
     const cfg = rec.config || {};
     const gp = cfg.global_params || {};
     setGlobalParams({
-      target_roi: gp.target_roi ?? '',
+      target_roi: '',
       target_cpa_basis: gp.target_cpa_basis || 'shop_7d_full_day_aov',
       daily_exclude_limit: gp.daily_exclude_limit ?? '',
     });
@@ -160,10 +174,21 @@ export default function RuleEngineView({
   };
 
   const makeSectionHandlers = (setter, action) => ({
-    addItem: () => setter((prev) => [...prev, makeEmptyRuleItem(action)]),
+    addItem: () => {
+      const newItem = makeEmptyRuleItem(action);
+      setter((prev) => [...prev, newItem]);
+      setExpandedSubRuleMap((prev) => ({ ...prev, [newItem.id]: true }));
+    },
     updateItem: (id, patch) =>
       setter((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r))),
-    removeItem: (id) => setter((prev) => prev.filter((r) => r.id !== id)),
+    removeItem: (id) => {
+      setter((prev) => prev.filter((r) => r.id !== id));
+      setExpandedSubRuleMap((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    },
     addCondition: (ruleId) =>
       setter((prev) =>
         prev.map((r) =>
@@ -383,9 +408,9 @@ export default function RuleEngineView({
           <div className="init-icon">
             <Database size={22} />
           </div>
-          <h2>初始化「策略引擎」数据表</h2>
+          <h2>初始化「执行策略」数据表</h2>
           <p className="muted">
-            将自动在飞书策略表中补齐以下标准列（兼容已有「规则引擎」表），供所有定时任务直接关联复用：
+            将自动在飞书策略表中补齐以下标准列（兼容已有「策略引擎 / 规则引擎」表），供所有定时任务直接关联复用：
           </p>
           <div className="col-tags">
             {RULE_TABLE_COLUMNS.map((c) => (
@@ -400,7 +425,7 @@ export default function RuleEngineView({
             onClick={onInitRuleTable}
             disabled={saving}
           >
-            {saving ? '正在初始化...' : '一键初始化策略引擎表'}
+            {saving ? '正在初始化...' : '一键初始化执行策略表'}
           </button>
         </div>
       </main>
@@ -432,7 +457,7 @@ export default function RuleEngineView({
         </div>
 
         {loading ? (
-          <div className="empty-box">正在同步策略引擎数据...</div>
+          <div className="empty-box">正在同步执行策略数据...</div>
         ) : rules.length === 0 ? (
           <div className="empty-box">
             <div className="empty-icon">
@@ -458,46 +483,40 @@ export default function RuleEngineView({
               const allItems = rec.config?.rules || [];
               const exItems = allItems.filter((r) => r.action !== 'pullback');
               const pbItems = allItems.filter((r) => r.action === 'pullback');
+              const isExpanded = Boolean(expandedStrategyMap[rec.id]);
 
               return (
-                <article key={rec.id} className={`task-card ${!rec.enabled ? 'is-disabled' : ''}`}>
+                <article
+                  key={rec.id}
+                  className={`task-card strategy-card ${!rec.enabled ? 'is-disabled' : ''} ${
+                    isExpanded ? 'is-expanded' : 'is-collapsed'
+                  }`}
+                >
                   <div className="task-accent is-rule" />
-                  <div className="task-body">
-                    <div className="task-card-head">
-                      <div className="task-head-left">
-                        <div className="task-title-line">
-                          <span className="task-item-title">{rec.name}</span>
-                          <span className="mode-chip is-range">
-                            {getCategoryLabel(rec.category)}
-                          </span>
-                        </div>
-                        <div className="rule-meta-chips">
-                          <span className="path-chip mono-num">ID: {rec.rule_set_id}</span>
-                          {gp.target_roi !== null && gp.target_roi !== undefined && gp.target_roi !== '' && (
-                            <span className="path-chip mono-num">目标ROI {gp.target_roi}</span>
-                          )}
-                          {gp.daily_exclude_limit !== null && gp.daily_exclude_limit !== undefined && gp.daily_exclude_limit !== '' && (
-                            <span className="path-chip mono-num">
-                              排除上限 {gp.daily_exclude_limit}条/日
-                            </span>
-                          )}
-                          {blCount > 0 && (
-                            <span className="blacklist-badge mono-num">
-                              <Ban size={11} /> 黑名单 {blCount} 个VID
-                            </span>
-                          )}
-                          {ndr.enabled && (
-                            <span className="restore-badge mono-num">
-                              <Clock size={12} /> 次日美西 {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
-                              {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 拉回
-                            </span>
-                          )}
-                          <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
-                            已关联 {usedBy} 个任务
-                          </span>
-                        </div>
-                      </div>
-                      <label className="switch">
+                  <div className="task-body strategy-card-body">
+                    <div
+                      className="strategy-collapse-head"
+                      onClick={() => toggleStrategyExpand(rec.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleStrategyExpand(rec.id);
+                        }
+                      }}
+                    >
+                      <span className="collapse-chevron">
+                        {isExpanded ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                      </span>
+                      <span className="strategy-collapse-title">{rec.name}</span>
+                      <span className="strategy-mini-count mono-num">
+                        {exItems.length}排·{pbItems.length}拉
+                      </span>
+                      <label
+                        className="switch"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <input
                           type="checkbox"
                           checked={Boolean(rec.enabled)}
@@ -507,71 +526,123 @@ export default function RuleEngineView({
                       </label>
                     </div>
 
-                    {(exItems.length > 0 || pbItems.length > 0 || ndr.enabled) ? (
-                      <div className="rule-preview-list">
-                        {exItems.map((r, idx) => (
-                          <div key={`ex-${idx}`} className={`rule-preview-row is-exclude-row ${r.enabled === false ? 'is-off' : ''}`}>
-                            <div className="rule-preview-top">
-                              <span className="action-tag is-exclude">排除</span>
-                              <span className="rule-preview-name">{r.name}</span>
-                            </div>
-                            <div className="rule-preview-conds mono-num">
-                              {(r.conditions || []).map(formatConditionText).join(' 且 ')}
-                            </div>
-                          </div>
-                        ))}
-                        {pbItems.map((r, idx) => (
-                          <div key={`pb-${idx}`} className={`rule-preview-row is-pullback-row ${r.enabled === false ? 'is-off' : ''}`}>
-                            <div className="rule-preview-top">
-                              <span className="action-tag is-pullback">拉回</span>
-                              <span className="rule-preview-name">{r.name}</span>
-                            </div>
-                            <div className="rule-preview-conds mono-num">
-                              {(r.conditions || []).map(formatConditionText).join(' 且 ')}
-                            </div>
-                          </div>
-                        ))}
-                        {ndr.enabled && (
-                          <div className="rule-preview-row is-restore-row">
-                            <div className="rule-preview-top">
-                              <span className="action-tag is-restore">次日</span>
-                              <span className="rule-preview-name">
-                                美西 {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
-                                {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 自动释放昨日排除
+                    {isExpanded && (
+                      <div className="strategy-expand-body">
+                        <div className="rule-meta-chips">
+                          <span className="mode-chip is-range">
+                            {getCategoryLabel(rec.category)}
+                          </span>
+                          <span className="path-chip mono-num">ID: {rec.rule_set_id}</span>
+                          {gp.daily_exclude_limit !== null &&
+                            gp.daily_exclude_limit !== undefined &&
+                            gp.daily_exclude_limit !== '' && (
+                              <span className="path-chip mono-num">
+                                排除上限 {gp.daily_exclude_limit}条/日
                               </span>
-                            </div>
-                            <div className="rule-preview-conds mono-num">
-                              自产：{getRestoreModeShortLabel(ndr.self_produced_mode)} · 达人：
-                              {getRestoreModeShortLabel(ndr.creator_mode)}
-                              {ndr.max_consecutive_exclude_days
-                                ? ` · 连续排除≥${ndr.max_consecutive_exclude_days}天停拉`
-                                : ' · 连续排除不限天数'}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="formula-note">暂未配置排除或拉回条件</div>
-                    )}
+                            )}
+                          {blCount > 0 && (
+                            <span className="blacklist-badge mono-num">
+                              <Ban size={12} /> 黑名单 {blCount} 个VID
+                            </span>
+                          )}
+                          {ndr.enabled && (
+                            <span className="restore-badge mono-num">
+                              <Clock size={12} /> 次日美西{' '}
+                              {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
+                              {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 拉回
+                            </span>
+                          )}
+                          <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
+                            已关联 {usedBy} 个任务
+                          </span>
+                        </div>
 
-                    <div className="task-card-foot">
-                      <span className="updated-time">更新于 {rec.updated_at || '—'}</span>
-                      <div className="card-ops">
-                        <button type="button" className="text-btn" onClick={() => openEdit(rec, true)}>
-                          <Copy size={13} /> 复制
-                        </button>
-                        <button type="button" className="text-btn" onClick={() => openEdit(rec, false)}>
-                          <Edit3 size={13} /> 编辑
-                        </button>
-                        <button
-                          type="button"
-                          className="text-btn is-danger"
-                          onClick={() => handleDeleteClick(rec)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {exItems.length > 0 || pbItems.length > 0 || ndr.enabled ? (
+                          <div className="rule-preview-list">
+                            {exItems.map((r, idx) => (
+                              <div
+                                key={`ex-${idx}`}
+                                className={`rule-preview-row is-exclude-row ${
+                                  r.enabled === false ? 'is-off' : ''
+                                }`}
+                              >
+                                <div className="rule-preview-top">
+                                  <span className="action-tag is-exclude">排除</span>
+                                  <span className="rule-preview-name">{r.name}</span>
+                                </div>
+                                <div className="rule-preview-conds mono-num">
+                                  {(r.conditions || []).map(formatConditionText).join(' 且 ')}
+                                </div>
+                              </div>
+                            ))}
+                            {pbItems.map((r, idx) => (
+                              <div
+                                key={`pb-${idx}`}
+                                className={`rule-preview-row is-pullback-row ${
+                                  r.enabled === false ? 'is-off' : ''
+                                }`}
+                              >
+                                <div className="rule-preview-top">
+                                  <span className="action-tag is-pullback">拉回</span>
+                                  <span className="rule-preview-name">{r.name}</span>
+                                </div>
+                                <div className="rule-preview-conds mono-num">
+                                  {(r.conditions || []).map(formatConditionText).join(' 且 ')}
+                                </div>
+                              </div>
+                            ))}
+                            {ndr.enabled && (
+                              <div className="rule-preview-row is-restore-row">
+                                <div className="rule-preview-top">
+                                  <span className="action-tag is-restore">次日</span>
+                                  <span className="rule-preview-name">
+                                    美西 {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
+                                    {String(ndr.restore_minute_la ?? 0).padStart(2, '0')}{' '}
+                                    自动释放昨日排除
+                                  </span>
+                                </div>
+                                <div className="rule-preview-conds mono-num">
+                                  自产：{getRestoreModeShortLabel(ndr.self_produced_mode)} · 达人：
+                                  {getRestoreModeShortLabel(ndr.creator_mode)}
+                                  {ndr.max_consecutive_exclude_days
+                                    ? ` · 连续排除≥${ndr.max_consecutive_exclude_days}天停拉`
+                                    : ' · 连续排除不限天数'}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="formula-note">暂未配置排除或拉回条件</div>
+                        )}
+
+                        <div className="task-card-foot">
+                          <span className="updated-time">更新于 {rec.updated_at || '—'}</span>
+                          <div className="card-ops">
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => openEdit(rec, true)}
+                            >
+                              <Copy size={14} /> 复制
+                            </button>
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => openEdit(rec, false)}
+                            >
+                              <Edit3 size={14} /> 编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="text-btn is-danger"
+                              onClick={() => handleDeleteClick(rec)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </article>
               );
@@ -627,38 +698,22 @@ export default function RuleEngineView({
             />
           </div>
 
-          <div className="grid-2">
-            <div>
-              <label className="field-label">目标 ROI</label>
-              <input
-                type="number"
-                step="0.1"
-                className="std-input mono-num"
-                value={globalParams.target_roi}
-                placeholder="留空则不设置，如 8.2"
-                onChange={(e) =>
-                  setGlobalParams((p) => ({ ...p, target_roi: e.target.value }))
-                }
-              />
-            </div>
-            <div>
-              <label className="field-label">每日排除上限 (条)</label>
-              <input
-                type="number"
-                step="1"
-                className="std-input mono-num"
-                value={globalParams.daily_exclude_limit}
-                placeholder="留空则不限制，如 100"
-                onChange={(e) =>
-                  setGlobalParams((p) => ({ ...p, daily_exclude_limit: e.target.value }))
-                }
-              />
-            </div>
+          <div>
+            <label className="field-label">每日排除上限 (条)</label>
+            <input
+              type="number"
+              step="1"
+              className="std-input mono-num"
+              value={globalParams.daily_exclude_limit}
+              placeholder="留空则不限制，如 100"
+              onChange={(e) =>
+                setGlobalParams((p) => ({ ...p, daily_exclude_limit: e.target.value }))
+              }
+            />
           </div>
 
           <div className="formula-note">
-            目标CPA 计算口径：近7个完整店铺日 AOV ÷ 目标ROI
-            {globalParams.target_roi !== '' ? `（${globalParams.target_roi}）` : '（未填写）'}
+            目标CPA 计算口径：近7个完整店铺日 AOV ÷ TikTok 计划实时目标ROI (roas_bid)
           </div>
         </section>
 
@@ -667,15 +722,15 @@ export default function RuleEngineView({
           <div className="step-head">
             <div className="step-head-left">
               <span className="panel-icon is-exclude">
-                <ShieldAlert size={15} />
+                <ShieldAlert size={16} />
               </span>
               <div>
                 <div className="section-title">排除策略</div>
-                <div className="section-hint">命中任一条即立即排除，条内条件为 AND 关系</div>
+                <div className="section-hint">命中任一条即立即排除，条内条件为 AND 关系（点击条目展开/折叠）</div>
               </div>
             </div>
             <button type="button" className="btn-secondary sm is-exclude-btn" onClick={excludeOps.addItem}>
-              <Plus size={13} /> 添加排除策略
+              <Plus size={14} /> 添加排除策略
             </button>
           </div>
 
@@ -684,56 +739,108 @@ export default function RuleEngineView({
               当前为空，点击右上角「+ 添加排除策略」按需配置
             </div>
           ) : (
-            <div className="date-ranges-stack">
-              {excludeItems.map((rule) => (
-                <div key={rule.id} className="rule-edit-box is-exclude-box">
-                  <div className="rule-edit-head">
-                    <input
-                      type="text"
-                      className="cfg-input"
-                      value={rule.name}
-                      placeholder="排除策略名称，如：新素材空烧"
-                      onChange={(e) => excludeOps.updateItem(rule.id, { name: e.target.value })}
-                    />
-                    <button
-                      type="button"
-                      className="slot-del"
-                      title="删除此排除策略"
-                      onClick={() => excludeOps.removeItem(rule.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-
-                  {renderConditionRows(rule, excludeOps)}
-
-                  <button
-                    type="button"
-                    className="text-btn add-cond-btn"
-                    onClick={() => excludeOps.addCondition(rule.id)}
+            <div className="subrules-stack">
+              {excludeItems.map((rule) => {
+                const isOpen = Boolean(expandedSubRuleMap[rule.id]);
+                return (
+                  <div
+                    key={rule.id}
+                    className={`rule-edit-box is-exclude-box ${isOpen ? 'is-open' : 'is-collapsed'}`}
                   >
-                    <Plus size={13} /> 添加 AND 条件
-                  </button>
-                </div>
-              ))}
+                    {isOpen ? (
+                      <>
+                        <div className="rule-edit-head">
+                          <button
+                            type="button"
+                            className="subrule-toggle-btn"
+                            title="折叠条件"
+                            onClick={() => toggleSubRuleExpand(rule.id)}
+                          >
+                            <ChevronDown size={16} />
+                          </button>
+                          <input
+                            type="text"
+                            className="cfg-input"
+                            value={rule.name}
+                            placeholder="排除策略名称，如：新素材空烧"
+                            onChange={(e) => excludeOps.updateItem(rule.id, { name: e.target.value })}
+                          />
+                          <button
+                            type="button"
+                            className="slot-del"
+                            title="删除此排除策略"
+                            onClick={() => excludeOps.removeItem(rule.id)}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+
+                        {renderConditionRows(rule, excludeOps)}
+
+                        <button
+                          type="button"
+                          className="text-btn add-cond-btn"
+                          onClick={() => excludeOps.addCondition(rule.id)}
+                        >
+                          <Plus size={14} /> 添加 AND 条件
+                        </button>
+                      </>
+                    ) : (
+                      <div
+                        className="subrule-collapse-head"
+                        onClick={() => toggleSubRuleExpand(rule.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleSubRuleExpand(rule.id);
+                          }
+                        }}
+                      >
+                        <span className="collapse-chevron">
+                          <ChevronRight size={16} />
+                        </span>
+                        <span className="subrule-collapse-name">
+                          {rule.name?.trim() || '未命名排除策略'}
+                        </span>
+                        <span className="subrule-cond-count mono-num">
+                          {(rule.conditions || []).length} 个条件
+                        </span>
+                        <button
+                          type="button"
+                          className="slot-del"
+                          title="删除此排除策略"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            excludeOps.removeItem(rule.id);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
 
-        {/* 独立面板：拉回策略（含拉回判定条件 + 黑名单 VID 永不拉回） */}
+        {/* 独立面板：拉回策略（含拉回判定条件 + 次日自动拉回 + 黑名单 VID 永不拉回） */}
         <section className="step-card panel-pullback">
           <div className="step-head">
             <div className="step-head-left">
               <span className="panel-icon is-pullback">
-                <RotateCcw size={15} />
+                <RotateCcw size={16} />
               </span>
               <div>
                 <div className="section-title">拉回策略</div>
-                <div className="section-hint">满足任一拉回判定且不在黑名单内时自动拉回，条内条件为 AND</div>
+                <div className="section-hint">满足任一拉回判定且不在黑名单内时自动拉回，条内条件为 AND（点击条目展开/折叠）</div>
               </div>
             </div>
             <button type="button" className="btn-secondary sm is-pullback-btn" onClick={pullbackOps.addItem}>
-              <Plus size={13} /> 添加拉回策略
+              <Plus size={14} /> 添加拉回策略
             </button>
           </div>
 
@@ -742,38 +849,90 @@ export default function RuleEngineView({
               当前为空，点击右上角「+ 添加拉回策略」按需配置
             </div>
           ) : (
-            <div className="date-ranges-stack">
-              {pullbackItems.map((rule) => (
-                <div key={rule.id} className="rule-edit-box is-pullback-box">
-                  <div className="rule-edit-head">
-                    <input
-                      type="text"
-                      className="cfg-input"
-                      value={rule.name}
-                      placeholder="拉回策略名称，如：自产视频低CPA拉回"
-                      onChange={(e) => pullbackOps.updateItem(rule.id, { name: e.target.value })}
-                    />
-                    <button
-                      type="button"
-                      className="slot-del"
-                      title="删除此拉回策略"
-                      onClick={() => pullbackOps.removeItem(rule.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-
-                  {renderConditionRows(rule, pullbackOps)}
-
-                  <button
-                    type="button"
-                    className="text-btn add-cond-btn"
-                    onClick={() => pullbackOps.addCondition(rule.id)}
+            <div className="subrules-stack">
+              {pullbackItems.map((rule) => {
+                const isOpen = Boolean(expandedSubRuleMap[rule.id]);
+                return (
+                  <div
+                    key={rule.id}
+                    className={`rule-edit-box is-pullback-box ${isOpen ? 'is-open' : 'is-collapsed'}`}
                   >
-                    <Plus size={13} /> 添加 AND 条件
-                  </button>
-                </div>
-              ))}
+                    {isOpen ? (
+                      <>
+                        <div className="rule-edit-head">
+                          <button
+                            type="button"
+                            className="subrule-toggle-btn"
+                            title="折叠条件"
+                            onClick={() => toggleSubRuleExpand(rule.id)}
+                          >
+                            <ChevronDown size={16} />
+                          </button>
+                          <input
+                            type="text"
+                            className="cfg-input"
+                            value={rule.name}
+                            placeholder="拉回策略名称，如：自产视频低CPA拉回"
+                            onChange={(e) => pullbackOps.updateItem(rule.id, { name: e.target.value })}
+                          />
+                          <button
+                            type="button"
+                            className="slot-del"
+                            title="删除此拉回策略"
+                            onClick={() => pullbackOps.removeItem(rule.id)}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+
+                        {renderConditionRows(rule, pullbackOps)}
+
+                        <button
+                          type="button"
+                          className="text-btn add-cond-btn"
+                          onClick={() => pullbackOps.addCondition(rule.id)}
+                        >
+                          <Plus size={14} /> 添加 AND 条件
+                        </button>
+                      </>
+                    ) : (
+                      <div
+                        className="subrule-collapse-head"
+                        onClick={() => toggleSubRuleExpand(rule.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleSubRuleExpand(rule.id);
+                          }
+                        }}
+                      >
+                        <span className="collapse-chevron">
+                          <ChevronRight size={16} />
+                        </span>
+                        <span className="subrule-collapse-name">
+                          {rule.name?.trim() || '未命名拉回策略'}
+                        </span>
+                        <span className="subrule-cond-count mono-num">
+                          {(rule.conditions || []).length} 个条件
+                        </span>
+                        <button
+                          type="button"
+                          className="slot-del"
+                          title="删除此拉回策略"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            pullbackOps.removeItem(rule.id);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -997,7 +1156,7 @@ export default function RuleEngineView({
           取消
         </button>
         <button type="submit" className="btn-primary" disabled={saving || !validation.valid}>
-          {saving ? '保存中...' : editingId ? '保存策略修改' : '保存到策略引擎表'}
+          {saving ? '保存中...' : editingId ? '保存策略修改' : '保存到执行策略'}
         </button>
       </footer>
     </form>

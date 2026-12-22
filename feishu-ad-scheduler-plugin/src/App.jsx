@@ -205,7 +205,7 @@ export default function App() {
     try {
       const res = await bitableService.ensureRuleSchema();
       applySchemaState(res);
-      showToast('策略引擎表字段已初始化');
+      showToast('执行策略表字段已初始化');
       await loadAllData(false);
     } catch (err) {
       showToast(`初始化规则表失败：${err?.message || '未知错误'}`, 'error');
@@ -747,7 +747,7 @@ export default function App() {
           }}
         >
           <Sliders size={14} />
-          <span>策略引擎</span>
+          <span>执行策略</span>
           <em className="nav-count">{rules.length}</em>
         </button>
         <button
@@ -1165,7 +1165,7 @@ export default function App() {
                   <span className="step-num">02</span>
                   <div>
                     <div className="section-title">关联执行策略</div>
-                    <div className="section-hint">从「策略引擎」表中选择 1 套策略绑定到此任务</div>
+                    <div className="section-hint">从「执行策略」中选择 1 套策略绑定到此任务</div>
                   </div>
                 </div>
                 <button
@@ -1195,9 +1195,9 @@ export default function App() {
               {selectedRuleObj && (
                 <div className="selected-rule-preview">
                   <div className="selected-rule-meta mono-num">
-                    ID: {selectedRuleObj.rule_set_id} · 目标ROI{' '}
-                    {selectedRuleObj.config?.global_params?.target_roi ?? '-'} · 日上限{' '}
-                    {selectedRuleObj.config?.global_params?.daily_exclude_limit ?? '-'}条
+                    ID: {selectedRuleObj.rule_set_id} · 每日排除上限{' '}
+                    {selectedRuleObj.config?.global_params?.daily_exclude_limit ?? '不限制'}
+                    {selectedRuleObj.config?.global_params?.daily_exclude_limit ? '条' : ''}
                   </div>
                   <div className="selected-rule-summary">{selectedRuleObj.summary}</div>
                 </div>
@@ -1396,7 +1396,7 @@ export default function App() {
         <div className="modal-mask" onClick={() => setShowJsonModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>{activeTab === 'assets' ? '资产映射 JSON 预览' : activeTab === 'rules' ? '策略引擎 JSON 预览' : '定时编排 JSON 预览'}</span>
+              <span>{activeTab === 'assets' ? '资产映射 JSON 预览' : activeTab === 'rules' ? '执行策略 JSON 预览' : '定时编排 JSON 预览'}</span>
               <div className="modal-head-ops">
                 <button type="button" className="btn-secondary sm" onClick={handleCopyJson}>
                   {copiedJson ? <Check size={13} /> : <Copy size={13} />}

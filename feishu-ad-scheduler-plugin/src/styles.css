@@ -2783,13 +2783,144 @@ body,
   border-radius: 8px;
 }
 
-.unit-suffix {
-  font-size: 13px;
-  right: 8px;
+.cond-val-unit {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  position: relative;
 }
 
 .cond-val-unit .cond-val {
-  padding-right: 24px;
+  width: 100%;
+  padding-right: 26px;
+}
+
+.unit-suffix {
+  font-size: 13px;
+  right: 9px;
+}
+
+/* ==================== v10.2 执行策略列表 & 二级条件折叠样式 ==================== */
+.strategy-card-body {
+  padding: 0;
+}
+
+.strategy-collapse-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 15px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease;
+}
+
+.strategy-collapse-head:hover {
+  background: var(--surface-subtle);
+}
+
+.collapse-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.strategy-collapse-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.strategy-mini-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 99px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.strategy-expand-body {
+  padding: 0 15px 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.subrules-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rule-edit-box.is-collapsed {
+  padding: 0;
+  gap: 0;
+}
+
+.subrule-collapse-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 11px;
+  transition: background 0.14s ease;
+}
+
+.subrule-collapse-head:hover {
+  background: rgba(15, 23, 42, 0.03);
+}
+
+.subrule-collapse-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subrule-cond-count {
+  font-size: 12.5px;
+  color: var(--text-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 99px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.subrule-toggle-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.subrule-toggle-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
 }
 
 /* 次日自动拉回 & 黑名单子面板 */
