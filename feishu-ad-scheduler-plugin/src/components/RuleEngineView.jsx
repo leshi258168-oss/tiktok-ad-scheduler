@@ -197,7 +197,7 @@ export default function RuleEngineView({
     setBoostConfig({
       enabled: Boolean(bc.enabled),
       daily_budget_usd: bc.daily_budget_usd ?? 10,
-      schedule_mode: bc.schedule_mode || 'today_end',
+      schedule_mode: bc.schedule_mode || 'today_2222',
       duration_hours: bc.duration_hours ?? 12,
       next_day_end_hour_la: bc.next_day_end_hour_la ?? 23,
       next_day_end_minute_la: bc.next_day_end_minute_la ?? 59,

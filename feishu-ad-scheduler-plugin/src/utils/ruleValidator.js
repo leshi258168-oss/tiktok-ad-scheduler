@@ -30,6 +30,7 @@ export function makeDefaultNextDayRestore(enabled = false) {
 }
 
 export const BOOST_SCHEDULE_MODES = [
+  { value: 'today_2222', label: '美西当天 22:22:00 结束（默认）', shortLabel: '当天22:22止' },
   { value: 'today_end', label: '美西当天 23:59:59 结束', shortLabel: '当天23:59止' },
   { value: 'hours_later', label: '自定义 XX 小时后结束', shortLabel: '按小时' },
   { value: 'next_day_time', label: '美西第二天指定时间结束', shortLabel: '次日定时止' },
@@ -38,7 +39,13 @@ export const BOOST_SCHEDULE_MODES = [
 
 export function getBoostScheduleLabel(boostCfg) {
   if (!boostCfg) return '';
-  const mode = boostCfg.schedule_mode || 'today_end';
+  const mode = boostCfg.schedule_mode || 'today_2222';
+  if (mode === 'today_2222') {
+    return '美西当天22:22止';
+  }
+  if (mode === 'today_end') {
+    return '美西当天23:59止';
+  }
   if (mode === 'hours_later') {
     return `${boostCfg.duration_hours ?? 12}小时后止`;
   }
@@ -50,7 +57,7 @@ export function getBoostScheduleLabel(boostCfg) {
   if (mode === 'continuous') {
     return '持续加热';
   }
-  return '美西当天23:59止';
+  return '美西当天22:22止';
 }
 
 export function makeDefaultBoostStartRules() {
@@ -90,7 +97,7 @@ export function makeDefaultBoostConfig(enabled = false) {
   return {
     enabled: Boolean(enabled),
     daily_budget_usd: 10,
-    schedule_mode: 'today_end',
+    schedule_mode: 'today_2222',
     duration_hours: 12,
     next_day_end_hour_la: 23,
     next_day_end_minute_la: 59,
@@ -661,7 +668,7 @@ export function validateRuleSet(ruleSet) {
   const validBoostScheduleModes = new Set(BOOST_SCHEDULE_MODES.map((m) => m.value));
   const boostScheduleMode = validBoostScheduleModes.has(rawBoost.schedule_mode)
     ? rawBoost.schedule_mode
-    : 'today_end';
+    : 'today_2222';
 
   const budgetVal = Number(rawBoost.daily_budget_usd);
   if (boostEnabled && (!Number.isFinite(budgetVal) || budgetVal < 10)) {
@@ -804,7 +811,7 @@ export function safeParseRuleConfigJson(
           ...pbc,
           enabled: Boolean(pbc.enabled),
           daily_budget_usd: Number.isFinite(Number(pbc.daily_budget_usd)) ? Number(pbc.daily_budget_usd) : 10,
-          schedule_mode: pbc.schedule_mode || 'today_end',
+          schedule_mode: pbc.schedule_mode || 'today_2222',
           duration_hours: Number.isFinite(Number(pbc.duration_hours)) ? Number(pbc.duration_hours) : 12,
           next_day_end_hour_la: Number.isFinite(Number(pbc.next_day_end_hour_la)) ? Number(pbc.next_day_end_hour_la) : 23,
           next_day_end_minute_la: Number.isFinite(Number(pbc.next_day_end_minute_la)) ? Number(pbc.next_day_end_minute_la) : 59,
