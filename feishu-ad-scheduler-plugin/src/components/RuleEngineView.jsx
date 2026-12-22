@@ -9,6 +9,7 @@ import {
   Copy,
   Database,
   Edit3,
+  Flame,
   Plus,
   RotateCcw,
   ShieldAlert,
@@ -18,11 +19,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BOOST_SCHEDULE_MODES,
   ENUM_OPERATORS,
   formatConditionText,
+  getBoostScheduleLabel,
   getCategoryLabel,
   getMetricMeta,
   getRestoreModeShortLabel,
+  makeDefaultBoostConfig,
+  makeDefaultBoostStartRules,
+  makeDefaultBoostStopRules,
   makeDefaultNextDayRestore,
   makeEmptyCondition,
   makeEmptyRuleItem,
@@ -63,6 +69,9 @@ export default function RuleEngineView({
   const [blacklistVids, setBlacklistVids] = useState([]);
   const [vidDraft, setVidDraft] = useState('');
   const [nextDayRestore, setNextDayRestore] = useState(() => makeDefaultNextDayRestore(false));
+  const [boostConfig, setBoostConfig] = useState(() => makeDefaultBoostConfig(false));
+  const [boostStartItems, setBoostStartItems] = useState(() => makeDefaultBoostStartRules());
+  const [boostStopItems, setBoostStopItems] = useState(() => makeDefaultBoostStopRules());
   const [expandedStrategyMap, setExpandedStrategyMap] = useState({});
   const [expandedSubRuleMap, setExpandedSubRuleMap] = useState({});
 
@@ -92,6 +101,15 @@ export default function RuleEngineView({
     [excludeItems, pullbackItems]
   );
 
+  const fullBoostConfig = useMemo(
+    () => ({
+      ...boostConfig,
+      start_rules: boostStartItems.map((r) => ({ ...r, action: 'boost_start' })),
+      stop_rules: boostStopItems.map((r) => ({ ...r, action: 'boost_stop' })),
+    }),
+    [boostConfig, boostStartItems, boostStopItems]
+  );
+
   const validation = useMemo(
     () =>
       validateRuleSet({
@@ -100,9 +118,10 @@ export default function RuleEngineView({
         global_params: globalParams,
         pullback_blacklist_vids: blacklistVids,
         next_day_restore: nextDayRestore,
+        boost_config: fullBoostConfig,
         rules: combinedRules,
       }),
-    [ruleSetId, name, globalParams, blacklistVids, nextDayRestore, combinedRules]
+    [ruleSetId, name, globalParams, blacklistVids, nextDayRestore, fullBoostConfig, combinedRules]
   );
 
   const openCreate = (useTemplate = false) => {
@@ -121,6 +140,10 @@ export default function RuleEngineView({
       });
       setBlacklistVids(tpl.pullback_blacklist_vids || []);
       setNextDayRestore(tpl.next_day_restore || makeDefaultNextDayRestore(true));
+      const tplBoost = tpl.boost_config || makeDefaultBoostConfig(false);
+      setBoostConfig(tplBoost);
+      setBoostStartItems(tplBoost.start_rules || makeDefaultBoostStartRules());
+      setBoostStopItems(tplBoost.stop_rules || makeDefaultBoostStopRules());
       setExcludeItems(tpl.rules.filter((r) => r.action !== 'pullback'));
       setPullbackItems(tpl.rules.filter((r) => r.action === 'pullback'));
     } else {
@@ -133,6 +156,10 @@ export default function RuleEngineView({
       });
       setBlacklistVids([]);
       setNextDayRestore(makeDefaultNextDayRestore(false));
+      const defBoost = makeDefaultBoostConfig(false);
+      setBoostConfig(defBoost);
+      setBoostStartItems(defBoost.start_rules);
+      setBoostStopItems(defBoost.stop_rules);
       setExcludeItems([]);
       setPullbackItems([]);
     }
@@ -166,6 +193,32 @@ export default function RuleEngineView({
           ? ''
           : ndr.max_consecutive_exclude_days,
     });
+    const bc = cfg.boost_config || makeDefaultBoostConfig(false);
+    setBoostConfig({
+      enabled: Boolean(bc.enabled),
+      daily_budget_usd: bc.daily_budget_usd ?? 10,
+      schedule_mode: bc.schedule_mode || 'today_end',
+      duration_hours: bc.duration_hours ?? 12,
+      next_day_end_hour_la: bc.next_day_end_hour_la ?? 23,
+      next_day_end_minute_la: bc.next_day_end_minute_la ?? 59,
+      timezone: 'America/Los_Angeles',
+      max_concurrent_videos:
+        bc.max_concurrent_videos === null || bc.max_concurrent_videos === undefined
+          ? ''
+          : bc.max_concurrent_videos,
+      allow_reboost_same_day: Boolean(bc.allow_reboost_same_day),
+      stop_scope: 'all_active',
+    });
+    setBoostStartItems(
+      Array.isArray(bc.start_rules)
+        ? bc.start_rules.map((r) => ({ ...r, action: 'boost_start' }))
+        : makeDefaultBoostStartRules()
+    );
+    setBoostStopItems(
+      Array.isArray(bc.stop_rules)
+        ? bc.stop_rules.map((r) => ({ ...r, action: 'boost_stop' }))
+        : makeDefaultBoostStopRules()
+    );
     setVidDraft('');
     const all = cfg.rules || [];
     setExcludeItems(all.filter((r) => r.action !== 'pullback').map((r) => ({ ...r, action: 'exclude' })));
@@ -234,6 +287,8 @@ export default function RuleEngineView({
 
   const excludeOps = makeSectionHandlers(setExcludeItems, 'exclude');
   const pullbackOps = makeSectionHandlers(setPullbackItems, 'pullback');
+  const boostStartOps = makeSectionHandlers(setBoostStartItems, 'boost_start');
+  const boostStopOps = makeSectionHandlers(setBoostStopItems, 'boost_stop');
 
   const handleAddBlacklistVids = () => {
     const incoming = parseBlacklistVids(vidDraft);
@@ -260,6 +315,7 @@ export default function RuleEngineView({
       global_params: globalParams,
       pullback_blacklist_vids: finalVids,
       next_day_restore: nextDayRestore,
+      boost_config: fullBoostConfig,
       rules: combinedRules,
     });
     if (!check.valid) return;
@@ -478,11 +534,14 @@ export default function RuleEngineView({
             {rules.map((rec) => {
               const gp = rec.config?.global_params || {};
               const ndr = rec.config?.next_day_restore || {};
+              const bc = rec.config?.boost_config || {};
               const usedBy = usageCountMap[rec.rule_set_id] || 0;
               const blCount = (rec.config?.pullback_blacklist_vids || []).length;
               const allItems = rec.config?.rules || [];
               const exItems = allItems.filter((r) => r.action !== 'pullback');
               const pbItems = allItems.filter((r) => r.action === 'pullback');
+              const bStartItems = bc.start_rules || [];
+              const bStopItems = bc.stop_rules || [];
               const isExpanded = Boolean(expandedStrategyMap[rec.id]);
 
               return (
@@ -511,7 +570,7 @@ export default function RuleEngineView({
                       </span>
                       <span className="strategy-collapse-title">{rec.name}</span>
                       <span className="strategy-mini-count mono-num">
-                        {exItems.length}排·{pbItems.length}拉
+                        {exItems.length}排·{pbItems.length}拉{bc.enabled ? '·加热' : ''}
                       </span>
                       <label
                         className="switch"
@@ -552,12 +611,19 @@ export default function RuleEngineView({
                               {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 拉回
                             </span>
                           )}
+                          {bc.enabled && (
+                            <span className="boost-badge mono-num">
+                              <Flame size={12} /> 加热 ${bc.daily_budget_usd ?? 10}/日 ·{' '}
+                              {getBoostScheduleLabel(bc)}
+                              {bc.max_concurrent_videos ? ` · 上限${bc.max_concurrent_videos}条` : ''}
+                            </span>
+                          )}
                           <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
                             已关联 {usedBy} 个任务
                           </span>
                         </div>
 
-                        {exItems.length > 0 || pbItems.length > 0 || ndr.enabled ? (
+                        {exItems.length > 0 || pbItems.length > 0 || ndr.enabled || bc.enabled ? (
                           <div className="rule-preview-list">
                             {exItems.map((r, idx) => (
                               <div
@@ -610,9 +676,33 @@ export default function RuleEngineView({
                                 </div>
                               </div>
                             )}
+                            {bc.enabled &&
+                              bStartItems.map((r, idx) => (
+                                <div key={`bs-${idx}`} className="rule-preview-row is-boost-start-row">
+                                  <div className="rule-preview-top">
+                                    <span className="action-tag is-boost-start">加热</span>
+                                    <span className="rule-preview-name">{r.name}</span>
+                                  </div>
+                                  <div className="rule-preview-conds mono-num">
+                                    {(r.conditions || []).map(formatConditionText).join(' 且 ')}
+                                  </div>
+                                </div>
+                              ))}
+                            {bc.enabled &&
+                              bStopItems.map((r, idx) => (
+                                <div key={`be-${idx}`} className="rule-preview-row is-boost-stop-row">
+                                  <div className="rule-preview-top">
+                                    <span className="action-tag is-boost-stop">停热</span>
+                                    <span className="rule-preview-name">{r.name}</span>
+                                  </div>
+                                  <div className="rule-preview-conds mono-num">
+                                    {(r.conditions || []).map(formatConditionText).join(' 且 ')}
+                                  </div>
+                                </div>
+                              ))}
                           </div>
                         ) : (
-                          <div className="formula-note">暂未配置排除或拉回条件</div>
+                          <div className="formula-note">暂未配置排除、拉回或加热条件</div>
                         )}
 
                         <div className="task-card-foot">
@@ -1136,6 +1226,390 @@ export default function RuleEngineView({
               </div>
             )}
           </div>
+        </section>
+
+        {/* 独立面板：加热策略（执行加热 + 自动止损停加热 + 资金/时段风控） */}
+        <section className="step-card panel-boost">
+          <div className="step-head">
+            <div className="step-head-left">
+              <span className="panel-icon is-boost">
+                <Flame size={16} />
+              </span>
+              <div>
+                <div className="section-title">加热策略</div>
+                <div className="section-hint">
+                  GMV Max 素材加热（独立日预算，不计入计划 ROI 保护；统一兜底止损）
+                </div>
+              </div>
+            </div>
+            <label className="status-toggle-chip">
+              <span>{boostConfig.enabled ? '已开启' : '未开启'}</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(boostConfig.enabled)}
+                  onChange={(e) =>
+                    setBoostConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                />
+                <span className="slider" />
+              </span>
+            </label>
+          </div>
+
+          {boostConfig.enabled ? (
+            <>
+              {/* 加热预算与风控参数 */}
+              <div className="boost-params-box">
+                <div className="grid-2">
+                  <div>
+                    <label className="field-label">单条视频加热日预算 ($)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="10"
+                      className="std-input mono-num"
+                      value={boostConfig.daily_budget_usd}
+                      placeholder="最低 10，如 10"
+                      onChange={(e) =>
+                        setBoostConfig((p) => ({ ...p, daily_budget_usd: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label">单计划同时加热上限 (条)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="100"
+                      className="std-input mono-num"
+                      value={boostConfig.max_concurrent_videos}
+                      placeholder="留空不限（官方上限100）"
+                      onChange={(e) =>
+                        setBoostConfig((p) => ({ ...p, max_concurrent_videos: e.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="field-label">加热时段设置（起始默认当前时间）</label>
+                  <select
+                    className="std-input"
+                    value={boostConfig.schedule_mode}
+                    onChange={(e) =>
+                      setBoostConfig((p) => ({ ...p, schedule_mode: e.target.value }))
+                    }
+                  >
+                    {BOOST_SCHEDULE_MODES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {boostConfig.schedule_mode === 'hours_later' && (
+                  <div>
+                    <label className="field-label">持续加热时长（小时后自动结束）</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="720"
+                      className="std-input mono-num"
+                      value={boostConfig.duration_hours}
+                      placeholder="如 6、12、24"
+                      onChange={(e) =>
+                        setBoostConfig((p) => ({ ...p, duration_hours: e.target.value }))
+                      }
+                    />
+                  </div>
+                )}
+
+                {boostConfig.schedule_mode === 'next_day_time' && (
+                  <div>
+                    <label className="field-label">美西第二天结束时间（自动换算 UTC+0）</label>
+                    <div className="restore-time-row">
+                      <select
+                        className="std-input mono-num"
+                        value={boostConfig.next_day_end_hour_la}
+                        onChange={(e) =>
+                          setBoostConfig((p) => ({
+                            ...p,
+                            next_day_end_hour_la: Number(e.target.value),
+                          }))
+                        }
+                      >
+                        {Array.from({ length: 24 }, (_, h) => (
+                          <option key={h} value={h}>
+                            次日 {String(h).padStart(2, '0')} 时
+                          </option>
+                        ))}
+                      </select>
+                      <span className="restore-colon">:</span>
+                      <select
+                        className="std-input mono-num"
+                        value={boostConfig.next_day_end_minute_la}
+                        onChange={(e) =>
+                          setBoostConfig((p) => ({
+                            ...p,
+                            next_day_end_minute_la: Number(e.target.value),
+                          }))
+                        }
+                      >
+                        {[0, 15, 30, 45, 59].map((m) => (
+                          <option key={m} value={m}>
+                            {String(m).padStart(2, '0')} 分
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="field-label">当天停止加热后，是否允许当天二次开启</label>
+                  <select
+                    className="std-input"
+                    value={boostConfig.allow_reboost_same_day ? 'true' : 'false'}
+                    onChange={(e) =>
+                      setBoostConfig((p) => ({
+                        ...p,
+                        allow_reboost_same_day: e.target.value === 'true',
+                      }))
+                    }
+                  >
+                    <option value="false">否 — 当天止损停热后锁定，次日美西 00:00 重置（推荐）</option>
+                    <option value="true">是 — 当天指标重新达标后允许再次自动加热</option>
+                  </select>
+                </div>
+
+                <div className="formula-note">
+                  止损范围：统一兜底止损（无论系统或人工在后台开启的加热，命中停止条件均自动停止）。
+                </div>
+              </div>
+
+              {/* 子区块 1：执行加热条件（可折叠） */}
+              <div className="boost-rules-section">
+                <div className="boost-subhead">
+                  <div>
+                    <div className="boost-subtitle is-start">执行加热条件（当前未加热时命中即开）</div>
+                    <div className="section-hint">命中任一条即发起加热，条内条件为 AND 关系</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary sm is-boost-btn"
+                    onClick={boostStartOps.addItem}
+                  >
+                    <Plus size={14} /> 添加加热规则
+                  </button>
+                </div>
+
+                {boostStartItems.length === 0 ? (
+                  <div className="panel-empty-hint">暂未配置执行加热条件</div>
+                ) : (
+                  <div className="subrules-stack">
+                    {boostStartItems.map((rule) => {
+                      const isOpen = Boolean(expandedSubRuleMap[rule.id]);
+                      return (
+                        <div
+                          key={rule.id}
+                          className={`rule-edit-box is-boost-start-box ${isOpen ? 'is-open' : 'is-collapsed'}`}
+                        >
+                          {isOpen ? (
+                            <>
+                              <div className="rule-edit-head">
+                                <button
+                                  type="button"
+                                  className="subrule-toggle-btn"
+                                  title="折叠条件"
+                                  onClick={() => toggleSubRuleExpand(rule.id)}
+                                >
+                                  <ChevronDown size={16} />
+                                </button>
+                                <input
+                                  type="text"
+                                  className="cfg-input"
+                                  value={rule.name}
+                                  placeholder="加热规则名称，如：高转化低CPA加热"
+                                  onChange={(e) =>
+                                    boostStartOps.updateItem(rule.id, { name: e.target.value })
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="slot-del"
+                                  title="删除此加热规则"
+                                  onClick={() => boostStartOps.removeItem(rule.id)}
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                              {renderConditionRows(rule, boostStartOps)}
+                              <button
+                                type="button"
+                                className="text-btn add-cond-btn"
+                                onClick={() => boostStartOps.addCondition(rule.id)}
+                              >
+                                <Plus size={14} /> 添加 AND 条件
+                              </button>
+                            </>
+                          ) : (
+                            <div
+                              className="subrule-collapse-head"
+                              onClick={() => toggleSubRuleExpand(rule.id)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleSubRuleExpand(rule.id);
+                                }
+                              }}
+                            >
+                              <span className="collapse-chevron">
+                                <ChevronRight size={16} />
+                              </span>
+                              <span className="subrule-collapse-name">
+                                {rule.name?.trim() || '未命名加热规则'}
+                              </span>
+                              <span className="subrule-cond-count mono-num">
+                                {(rule.conditions || []).length} 个条件
+                              </span>
+                              <button
+                                type="button"
+                                className="slot-del"
+                                title="删除此加热规则"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  boostStartOps.removeItem(rule.id);
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 子区块 2：停止加热条件（可折叠） */}
+              <div className="boost-rules-section">
+                <div className="boost-subhead">
+                  <div>
+                    <div className="boost-subtitle is-stop">停止加热条件（加热中命中即停）</div>
+                    <div className="section-hint">命中任一条（或命中排除规则）立即删除加热会话止损</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary sm is-boost-stop-btn"
+                    onClick={boostStopOps.addItem}
+                  >
+                    <Plus size={14} /> 添加停热规则
+                  </button>
+                </div>
+
+                {boostStopItems.length === 0 ? (
+                  <div className="panel-empty-hint">暂未配置停止加热条件</div>
+                ) : (
+                  <div className="subrules-stack">
+                    {boostStopItems.map((rule) => {
+                      const isOpen = Boolean(expandedSubRuleMap[rule.id]);
+                      return (
+                        <div
+                          key={rule.id}
+                          className={`rule-edit-box is-boost-stop-box ${isOpen ? 'is-open' : 'is-collapsed'}`}
+                        >
+                          {isOpen ? (
+                            <>
+                              <div className="rule-edit-head">
+                                <button
+                                  type="button"
+                                  className="subrule-toggle-btn"
+                                  title="折叠条件"
+                                  onClick={() => toggleSubRuleExpand(rule.id)}
+                                >
+                                  <ChevronDown size={16} />
+                                </button>
+                                <input
+                                  type="text"
+                                  className="cfg-input"
+                                  value={rule.name}
+                                  placeholder="停热规则名称，如：CPA超线停止加热"
+                                  onChange={(e) =>
+                                    boostStopOps.updateItem(rule.id, { name: e.target.value })
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="slot-del"
+                                  title="删除此停热规则"
+                                  onClick={() => boostStopOps.removeItem(rule.id)}
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                              {renderConditionRows(rule, boostStopOps)}
+                              <button
+                                type="button"
+                                className="text-btn add-cond-btn"
+                                onClick={() => boostStopOps.addCondition(rule.id)}
+                              >
+                                <Plus size={14} /> 添加 AND 条件
+                              </button>
+                            </>
+                          ) : (
+                            <div
+                              className="subrule-collapse-head"
+                              onClick={() => toggleSubRuleExpand(rule.id)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleSubRuleExpand(rule.id);
+                                }
+                              }}
+                            >
+                              <span className="collapse-chevron">
+                                <ChevronRight size={16} />
+                              </span>
+                              <span className="subrule-collapse-name">
+                                {rule.name?.trim() || '未命名停热规则'}
+                              </span>
+                              <span className="subrule-cond-count mono-num">
+                                {(rule.conditions || []).length} 个条件
+                              </span>
+                              <button
+                                type="button"
+                                className="slot-del"
+                                title="删除此停热规则"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  boostStopOps.removeItem(rule.id);
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="section-hint">
+              开启后，可配置高转化低 CPA 素材自动加热（默认 10 USD/日）与 CPA 超线自动止损停止加热。
+            </div>
+          )}
 
           {!validation.valid && (
             <div className="inline-alert is-error">

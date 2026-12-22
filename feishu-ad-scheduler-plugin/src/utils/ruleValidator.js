@@ -29,6 +29,80 @@ export function makeDefaultNextDayRestore(enabled = false) {
   };
 }
 
+export const BOOST_SCHEDULE_MODES = [
+  { value: 'today_end', label: '美西当天 23:59:59 结束', shortLabel: '当天23:59止' },
+  { value: 'hours_later', label: '自定义 XX 小时后结束', shortLabel: '按小时' },
+  { value: 'next_day_time', label: '美西第二天指定时间结束', shortLabel: '次日定时止' },
+  { value: 'continuous', label: '持续加热（直到计划结束）', shortLabel: '持续加热' },
+];
+
+export function getBoostScheduleLabel(boostCfg) {
+  if (!boostCfg) return '';
+  const mode = boostCfg.schedule_mode || 'today_end';
+  if (mode === 'hours_later') {
+    return `${boostCfg.duration_hours ?? 12}小时后止`;
+  }
+  if (mode === 'next_day_time') {
+    const hh = String(boostCfg.next_day_end_hour_la ?? 23).padStart(2, '0');
+    const mm = String(boostCfg.next_day_end_minute_la ?? 59).padStart(2, '0');
+    return `次日美西${hh}:${mm}止`;
+  }
+  if (mode === 'continuous') {
+    return '持续加热';
+  }
+  return '美西当天23:59止';
+}
+
+export function makeDefaultBoostStartRules() {
+  return [
+    {
+      id: uid('bstart'),
+      rule_code: 'boost_high_order_low_cpa',
+      name: '高转化低CPA加热',
+      action: 'boost_start',
+      enabled: true,
+      logic: 'AND',
+      conditions: [
+        { id: uid('c'), metric: 'orders', op: '>=', value_type: 'constant', value: 2, base_metric: 'target_cpa', offset: 0, ratio: 40 },
+        { id: uid('c'), metric: 'cpa', op: '<=', value_type: 'formula_ratio', value: 0, base_metric: 'target_cpa', offset: 0, ratio: 40 },
+      ],
+    },
+  ];
+}
+
+export function makeDefaultBoostStopRules() {
+  return [
+    {
+      id: uid('bstop'),
+      rule_code: 'boost_cpa_over_line',
+      name: 'CPA超线停止加热',
+      action: 'boost_stop',
+      enabled: true,
+      logic: 'AND',
+      conditions: [
+        { id: uid('c'), metric: 'cpa', op: '>=', value_type: 'formula_ratio', value: 0, base_metric: 'target_cpa', offset: 0, ratio: 80 },
+      ],
+    },
+  ];
+}
+
+export function makeDefaultBoostConfig(enabled = false) {
+  return {
+    enabled: Boolean(enabled),
+    daily_budget_usd: 10,
+    schedule_mode: 'today_end',
+    duration_hours: 12,
+    next_day_end_hour_la: 23,
+    next_day_end_minute_la: 59,
+    timezone: 'America/Los_Angeles',
+    max_concurrent_videos: '',
+    allow_reboost_same_day: false,
+    stop_scope: 'all_active',
+    start_rules: makeDefaultBoostStartRules(),
+    stop_rules: makeDefaultBoostStopRules(),
+  };
+}
+
 export const RULE_METRICS = [
   { value: 'video_type', label: '视频类型', unit: '', kind: 'enum' },
   { value: 'online_hours', label: '上架时长 (小时)', unit: 'h', kind: 'number' },
@@ -117,6 +191,30 @@ export function makeEmptyCondition(action = 'exclude') {
       ratio: 80,
     };
   }
+  if (action === 'boost_start') {
+    return {
+      id: uid('cond'),
+      metric: 'cpa',
+      op: '<=',
+      value_type: 'formula_ratio',
+      value: 0,
+      base_metric: 'target_cpa',
+      offset: 0,
+      ratio: 40,
+    };
+  }
+  if (action === 'boost_stop') {
+    return {
+      id: uid('cond'),
+      metric: 'cpa',
+      op: '>=',
+      value_type: 'formula_ratio',
+      value: 0,
+      base_metric: 'target_cpa',
+      offset: 0,
+      ratio: 80,
+    };
+  }
   return {
     id: uid('cond'),
     metric: 'cost',
@@ -152,6 +250,7 @@ export function makeGmvMaxTemplate() {
     },
     pullback_blacklist_vids: [],
     next_day_restore: makeDefaultNextDayRestore(true),
+    boost_config: makeDefaultBoostConfig(false),
     rules: [
       {
         id: uid('sitem'),
@@ -307,7 +406,116 @@ export function formatRuleSetSummary(config) {
           .join(' | ')
     );
   }
+  const bc = config.boost_config;
+  if (bc?.enabled) {
+    const capTxt = bc.max_concurrent_videos ? `, 上限${bc.max_concurrent_videos}条` : '';
+    const reTxt = bc.allow_reboost_same_day ? ', 允许当日复加' : ', 停后当日不复加';
+    parts.push(
+      `[加热] $${bc.daily_budget_usd ?? 10}/日 · ${getBoostScheduleLabel(bc)}${capTxt}${reTxt}`
+    );
+  }
   return parts.join(' | ');
+}
+
+function normalizeRuleListForSave(ruleItems, labelPrefix, defaultAction, errors, validateEnabled = true) {
+  const out = [];
+  (ruleItems || []).forEach((r, rIdx) => {
+    if (validateEnabled && !r.name?.trim()) {
+      errors.push(`有未填写名称的${labelPrefix}`);
+    }
+    const conds = r.conditions || [];
+    if (validateEnabled && conds.length === 0) {
+      errors.push(`${labelPrefix}「${r.name || '未命名'}」至少需要 1 个判定条件`);
+    }
+    const cleanConds = conds.map((c, cIdx) => {
+      const meta = getMetricMeta(c.metric);
+      if (meta.kind === 'enum') {
+        const enumVal = String(c.value || '').trim();
+        if (validateEnabled && !enumVal) {
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 请选择视频类型`);
+        }
+        return {
+          metric: c.metric,
+          op: c.op === '!=' ? '!=' : '==',
+          value_type: 'enum',
+          value: enumVal || 'self_produced',
+        };
+      }
+
+      if (c.value_type === 'formula_ratio') {
+        const rawPct = Number(c.ratio);
+        if (validateEnabled && (!Number.isFinite(rawPct) || rawPct <= 0 || rawPct > 500)) {
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的目标CPA百分比必须在 1%–500% 之间`);
+        }
+        const ratioDecimal = Number.isFinite(rawPct) ? Math.round((rawPct / 100) * 10000) / 10000 : 0.8;
+        return {
+          metric: c.metric,
+          op: c.op,
+          value_type: 'formula_ratio',
+          base_metric: c.base_metric || 'target_cpa',
+          ratio: ratioDecimal,
+        };
+      }
+
+      if (c.value_type === 'formula_offset' || c.value_type === 'formula') {
+        const off = Number(c.offset);
+        if (validateEnabled && !Number.isFinite(off)) {
+          errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的偏移量必须是有效数字`);
+        }
+        return {
+          metric: c.metric,
+          op: c.op,
+          value_type: 'formula_offset',
+          base_metric: c.base_metric || 'target_cpa',
+          offset: Number.isFinite(off) ? off : 0,
+        };
+      }
+
+      const val = Number(c.value);
+      if (validateEnabled && (!Number.isFinite(val) || val < 0)) {
+        errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的阈值必须为非负数字`);
+      }
+      return {
+        metric: c.metric,
+        op: c.op,
+        value_type: 'constant',
+        value: Number.isFinite(val) ? val : 0,
+      };
+    });
+
+    out.push({
+      rule_code: (r.rule_code || `${defaultAction}_${rIdx + 1}`).trim(),
+      name: (r.name || '').trim(),
+      action: defaultAction,
+      enabled: r.enabled !== false,
+      logic: 'AND',
+      conditions: cleanConds,
+    });
+  });
+  return out;
+}
+
+function hydrateConditionsForUi(conditions = []) {
+  return (conditions || []).map((c) => {
+    const meta = getMetricMeta(c.metric);
+    let vType = c.value_type;
+    if (vType === 'formula') vType = 'formula_offset';
+    if (meta.kind === 'enum') vType = 'enum';
+    let uiRatio = 80;
+    if (c.ratio !== undefined && Number.isFinite(Number(c.ratio))) {
+      const num = Number(c.ratio);
+      uiRatio = num <= 5 ? Math.round(num * 10000) / 100 : num;
+    }
+    return {
+      ...c,
+      id: uid('cond'),
+      value_type: vType || 'constant',
+      value: c.value ?? (meta.kind === 'enum' ? 'self_produced' : 0),
+      base_metric: c.base_metric || 'target_cpa',
+      offset: c.offset ?? 0,
+      ratio: uiRatio,
+    };
+  });
 }
 
 export function validateRuleSet(ruleSet) {
@@ -448,13 +656,92 @@ export function validateRuleSet(ruleSet) {
     max_consecutive_exclude_days: maxDays,
   };
 
+  const rawBoost = ruleSet?.boost_config || makeDefaultBoostConfig(false);
+  const boostEnabled = Boolean(rawBoost.enabled);
+  const validBoostScheduleModes = new Set(BOOST_SCHEDULE_MODES.map((m) => m.value));
+  const boostScheduleMode = validBoostScheduleModes.has(rawBoost.schedule_mode)
+    ? rawBoost.schedule_mode
+    : 'today_end';
+
+  const budgetVal = Number(rawBoost.daily_budget_usd);
+  if (boostEnabled && (!Number.isFinite(budgetVal) || budgetVal < 10)) {
+    errors.push('加热策略「单条视频加热日预算」必须 ≥ 10 USD（TikTok 官方最低要求）');
+  }
+
+  const durHours = Number(rawBoost.duration_hours);
+  if (boostEnabled && boostScheduleMode === 'hours_later') {
+    if (!Number.isFinite(durHours) || durHours <= 0 || durHours > 720) {
+      errors.push('加热策略「自定义加热时长」必须在 0.5–720 小时之间');
+    }
+  }
+
+  const nextDayHour = Number(rawBoost.next_day_end_hour_la ?? 23);
+  const nextDayMin = Number(rawBoost.next_day_end_minute_la ?? 59);
+  if (boostEnabled && boostScheduleMode === 'next_day_time') {
+    if (!Number.isInteger(nextDayHour) || nextDayHour < 0 || nextDayHour > 23) {
+      errors.push('加热策略「第二天结束小时」必须在 0–23 之间');
+    }
+    if (!Number.isInteger(nextDayMin) || nextDayMin < 0 || nextDayMin > 59) {
+      errors.push('加热策略「第二天结束分钟」必须在 0–59 之间');
+    }
+  }
+
+  const maxConcBlank =
+    rawBoost.max_concurrent_videos === '' ||
+    rawBoost.max_concurrent_videos === null ||
+    rawBoost.max_concurrent_videos === undefined;
+  let maxConcurrent = null;
+  if (!maxConcBlank) {
+    maxConcurrent = Number(rawBoost.max_concurrent_videos);
+    if (
+      boostEnabled &&
+      (!Number.isFinite(maxConcurrent) || !Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 100)
+    ) {
+      errors.push('加热策略「单计划同时加热视频上限」必须为 1–100 的正整数（或留空不限制）');
+    }
+  }
+
+  const normalizedBoostStartRules = normalizeRuleListForSave(
+    rawBoost.start_rules || [],
+    '执行加热规则',
+    'boost_start',
+    errors,
+    boostEnabled
+  );
+  const normalizedBoostStopRules = normalizeRuleListForSave(
+    rawBoost.stop_rules || [],
+    '停止加热规则',
+    'boost_stop',
+    errors,
+    boostEnabled
+  );
+
+  if (boostEnabled && normalizedBoostStartRules.length === 0 && normalizedBoostStopRules.length === 0) {
+    errors.push('已开启加热策略，请至少保留 1 条执行加热或停止加热规则');
+  }
+
+  const normalizedBoostConfig = {
+    enabled: boostEnabled,
+    daily_budget_usd: Number.isFinite(budgetVal) && budgetVal >= 10 ? Math.round(budgetVal * 100) / 100 : 10,
+    schedule_mode: boostScheduleMode,
+    duration_hours: Number.isFinite(durHours) && durHours > 0 ? Math.round(durHours * 100) / 100 : 12,
+    next_day_end_hour_la: Number.isInteger(nextDayHour) && nextDayHour >= 0 && nextDayHour <= 23 ? nextDayHour : 23,
+    next_day_end_minute_la: Number.isInteger(nextDayMin) && nextDayMin >= 0 && nextDayMin <= 59 ? nextDayMin : 59,
+    timezone: 'America/Los_Angeles',
+    max_concurrent_videos: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : null,
+    allow_reboost_same_day: Boolean(rawBoost.allow_reboost_same_day),
+    stop_scope: 'all_active',
+    start_rules: normalizedBoostStartRules,
+    stop_rules: normalizedBoostStopRules,
+  };
+
   const derivedCat = deriveCategory(normalizedRules, cleanBlacklistVids, normalizedNextDayRestore);
 
   return {
     valid: errors.length === 0,
     errors,
     normalized: {
-      schema_version: '1.3.0',
+      schema_version: '1.4.0',
       rule_set_id: ruleSet.rule_set_id || '',
       rule_set_name: (ruleSet.name || '').trim(),
       category: derivedCat,
@@ -465,6 +752,7 @@ export function validateRuleSet(ruleSet) {
       },
       pullback_blacklist_vids: cleanBlacklistVids,
       next_day_restore: normalizedNextDayRestore,
+      boost_config: normalizedBoostConfig,
       rules: normalizedRules,
     },
   };
@@ -477,7 +765,7 @@ export function safeParseRuleConfigJson(
   fallbackId = ''
 ) {
   const empty = {
-    schema_version: '1.3.0',
+    schema_version: '1.4.0',
     rule_set_id: fallbackId,
     rule_set_name: fallbackName,
     category: fallbackCategory,
@@ -488,6 +776,7 @@ export function safeParseRuleConfigJson(
     },
     pullback_blacklist_vids: [],
     next_day_restore: makeDefaultNextDayRestore(false),
+    boost_config: makeDefaultBoostConfig(false),
     rules: [],
   };
   if (!rawJson || typeof rawJson !== 'string') return empty;
@@ -508,6 +797,41 @@ export function safeParseRuleConfigJson(
               : Number(pndr.max_consecutive_exclude_days),
         }
       : makeDefaultNextDayRestore(false);
+    const pbc = parsed.boost_config;
+    const parsedBoost = pbc && typeof pbc === 'object'
+      ? {
+          ...makeDefaultBoostConfig(false),
+          ...pbc,
+          enabled: Boolean(pbc.enabled),
+          daily_budget_usd: Number.isFinite(Number(pbc.daily_budget_usd)) ? Number(pbc.daily_budget_usd) : 10,
+          schedule_mode: pbc.schedule_mode || 'today_end',
+          duration_hours: Number.isFinite(Number(pbc.duration_hours)) ? Number(pbc.duration_hours) : 12,
+          next_day_end_hour_la: Number.isFinite(Number(pbc.next_day_end_hour_la)) ? Number(pbc.next_day_end_hour_la) : 23,
+          next_day_end_minute_la: Number.isFinite(Number(pbc.next_day_end_minute_la)) ? Number(pbc.next_day_end_minute_la) : 59,
+          max_concurrent_videos:
+            pbc.max_concurrent_videos === null || pbc.max_concurrent_videos === undefined
+              ? ''
+              : Number(pbc.max_concurrent_videos),
+          allow_reboost_same_day: Boolean(pbc.allow_reboost_same_day),
+          stop_scope: 'all_active',
+          start_rules: Array.isArray(pbc.start_rules)
+            ? pbc.start_rules.map((r) => ({
+                ...r,
+                id: uid('bstart'),
+                action: 'boost_start',
+                conditions: hydrateConditionsForUi(r.conditions),
+              }))
+            : makeDefaultBoostStartRules(),
+          stop_rules: Array.isArray(pbc.stop_rules)
+            ? pbc.stop_rules.map((r) => ({
+                ...r,
+                id: uid('bstop'),
+                action: 'boost_stop',
+                conditions: hydrateConditionsForUi(r.conditions),
+              }))
+            : makeDefaultBoostStopRules(),
+        }
+      : makeDefaultBoostConfig(false);
     return {
       ...empty,
       ...parsed,
@@ -518,30 +842,12 @@ export function safeParseRuleConfigJson(
       },
       pullback_blacklist_vids: parseBlacklistVids(parsed.pullback_blacklist_vids),
       next_day_restore: parsedNdr,
+      boost_config: parsedBoost,
       rules: (parsed.rules || []).map((r) => ({
         ...r,
         id: uid('sitem'),
         action: r.action === 'pullback' ? 'pullback' : 'exclude',
-        conditions: (r.conditions || []).map((c) => {
-          const meta = getMetricMeta(c.metric);
-          let vType = c.value_type;
-          if (vType === 'formula') vType = 'formula_offset';
-          if (meta.kind === 'enum') vType = 'enum';
-          let uiRatio = 80;
-          if (c.ratio !== undefined && Number.isFinite(Number(c.ratio))) {
-            const num = Number(c.ratio);
-            uiRatio = num <= 5 ? Math.round(num * 10000) / 100 : num;
-          }
-          return {
-            ...c,
-            id: uid('cond'),
-            value_type: vType || 'constant',
-            value: c.value ?? (meta.kind === 'enum' ? 'self_produced' : 0),
-            base_metric: c.base_metric || 'target_cpa',
-            offset: c.offset ?? 0,
-            ratio: uiRatio,
-          };
-        }),
+        conditions: hydrateConditionsForUi(r.conditions),
       })),
     };
   } catch {

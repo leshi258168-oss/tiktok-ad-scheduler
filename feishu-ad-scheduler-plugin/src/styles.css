@@ -2923,6 +2923,118 @@ body,
   color: var(--text);
 }
 
+/* ==================== v10.3 加热策略面板与预览样式 ==================== */
+.panel-icon.is-boost {
+  background: #fff7ed;
+  color: #ea580c;
+  border: 1px solid #fed7aa;
+}
+
+.boost-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #c2410c;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.boost-params-box {
+  background: #fffaf5;
+  border: 1px solid #fed7aa;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.boost-rules-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.boost-subhead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.boost-subtitle {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.boost-subtitle.is-start {
+  color: #c2410c;
+}
+
+.boost-subtitle.is-stop {
+  color: #b91c1c;
+}
+
+.is-boost-btn {
+  color: #c2410c;
+  border-color: #fed7aa;
+  background: #fff7ed;
+}
+
+.is-boost-btn:hover {
+  background: #ffedd5;
+  border-color: #fdba74;
+}
+
+.is-boost-stop-btn {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.is-boost-stop-btn:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+.rule-edit-box.is-boost-start-box {
+  border-color: #fed7aa;
+  background: #fffaf5;
+}
+
+.rule-edit-box.is-boost-stop-box {
+  border-color: #fecaca;
+  background: #fffafa;
+}
+
+.rule-preview-row.is-boost-start-row {
+  border-left-color: #f97316;
+  background: #fffaf5;
+}
+
+.rule-preview-row.is-boost-stop-row {
+  border-left-color: #b91c1c;
+  background: #fff8f8;
+}
+
+.action-tag.is-boost-start {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.action-tag.is-boost-stop {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
 /* 次日自动拉回 & 黑名单子面板 */
 .restore-subpanel {
   padding: 14px;
