@@ -6,6 +6,29 @@ export const VIDEO_TYPE_OPTIONS = [
   { value: 'other', label: '其他视频' },
 ];
 
+export const NEXT_DAY_RESTORE_MODES = [
+  { value: 'all', label: '全部拉回（含昨日 0 单）', shortLabel: '全拉' },
+  { value: 'orders_only', label: '仅昨日有出单才拉回（0 单空烧不拉）', shortLabel: '有单才拉' },
+  { value: 'none', label: '不自动拉回', shortLabel: '不拉' },
+];
+
+export function getRestoreModeShortLabel(mode) {
+  return NEXT_DAY_RESTORE_MODES.find((o) => o.value === mode)?.shortLabel || mode || '不拉';
+}
+
+export function makeDefaultNextDayRestore(enabled = false) {
+  return {
+    enabled: Boolean(enabled),
+    timezone: 'America/Los_Angeles',
+    restore_hour_la: 2,
+    restore_minute_la: 0,
+    self_produced_mode: 'all',
+    creator_mode: 'orders_only',
+    other_mode: 'orders_only',
+    max_consecutive_exclude_days: 3,
+  };
+}
+
 export const RULE_METRICS = [
   { value: 'video_type', label: '视频类型', unit: '', kind: 'enum' },
   { value: 'online_hours', label: '上架时长 (小时)', unit: 'h', kind: 'number' },
@@ -52,9 +75,12 @@ export function getOpLabel(op, isEnum = false) {
   return list.find((o) => o.value === op)?.label || op;
 }
 
-export function deriveCategory(rules = [], blacklistVids = []) {
+export function deriveCategory(rules = [], blacklistVids = [], nextDayRestore = null) {
   const hasExclude = (rules || []).some((r) => r.action !== 'pullback');
-  const hasPullback = (rules || []).some((r) => r.action === 'pullback') || (blacklistVids || []).length > 0;
+  const hasPullback =
+    (rules || []).some((r) => r.action === 'pullback') ||
+    (blacklistVids || []).length > 0 ||
+    Boolean(nextDayRestore?.enabled);
   if (hasExclude && hasPullback) return 'composite';
   if (hasExclude) return 'exclude';
   if (hasPullback) return 'pullback';
@@ -125,6 +151,7 @@ export function makeGmvMaxTemplate() {
       daily_exclude_limit: 100,
     },
     pullback_blacklist_vids: [],
+    next_day_restore: makeDefaultNextDayRestore(true),
     rules: [
       {
         id: uid('sitem'),
@@ -251,6 +278,17 @@ export function formatRuleSetSummary(config) {
   const vids = parseBlacklistVids(config.pullback_blacklist_vids);
   if (vids.length > 0) {
     parts.push(`黑名单VID:${vids.length}个(永不拉回)`);
+  }
+  const ndr = config.next_day_restore;
+  if (ndr?.enabled) {
+    const hh = String(ndr.restore_hour_la ?? 2).padStart(2, '0');
+    const mm = String(ndr.restore_minute_la ?? 0).padStart(2, '0');
+    const streakNote = ndr.max_consecutive_exclude_days
+      ? `, 连续≥${ndr.max_consecutive_exclude_days}天停拉`
+      : '';
+    parts.push(
+      `[次日拉回] 美西${hh}:${mm}(自产:${getRestoreModeShortLabel(ndr.self_produced_mode)}/达人:${getRestoreModeShortLabel(ndr.creator_mode)}${streakNote})`
+    );
   }
   const activeItems = (config.rules || []).filter((r) => r.enabled !== false);
   const excludeList = activeItems.filter((r) => r.action !== 'pullback');
@@ -382,13 +420,53 @@ export function validateRuleSet(ruleSet) {
     });
   });
 
-  const derivedCat = deriveCategory(normalizedRules, cleanBlacklistVids);
+  const rawNdr = ruleSet?.next_day_restore || makeDefaultNextDayRestore(false);
+  const ndrEnabled = Boolean(rawNdr.enabled);
+  const ndrHour = Number(rawNdr.restore_hour_la ?? 2);
+  const ndrMin = Number(rawNdr.restore_minute_la ?? 0);
+  const validModes = new Set(NEXT_DAY_RESTORE_MODES.map((m) => m.value));
+  const selfMode = validModes.has(rawNdr.self_produced_mode) ? rawNdr.self_produced_mode : 'all';
+  const creatorMode = validModes.has(rawNdr.creator_mode) ? rawNdr.creator_mode : 'orders_only';
+  const otherMode = validModes.has(rawNdr.other_mode) ? rawNdr.other_mode : 'orders_only';
+
+  const maxDaysBlank =
+    rawNdr.max_consecutive_exclude_days === '' ||
+    rawNdr.max_consecutive_exclude_days === null ||
+    rawNdr.max_consecutive_exclude_days === undefined;
+  let maxDays = null;
+  if (!maxDaysBlank) {
+    maxDays = Number(rawNdr.max_consecutive_exclude_days);
+    if (!Number.isFinite(maxDays) || maxDays < 1 || !Number.isInteger(maxDays)) {
+      errors.push('次日自动拉回「连续排除停拉上限」必须为正整数（或留空不限制）');
+    }
+  }
+  if (ndrEnabled) {
+    if (!Number.isInteger(ndrHour) || ndrHour < 0 || ndrHour > 23) {
+      errors.push('次日自动拉回「美西小时」必须在 0–23 之间');
+    }
+    if (!Number.isInteger(ndrMin) || ndrMin < 0 || ndrMin > 59) {
+      errors.push('次日自动拉回「美西分钟」必须在 0–59 之间');
+    }
+  }
+
+  const normalizedNextDayRestore = {
+    enabled: ndrEnabled,
+    timezone: 'America/Los_Angeles',
+    restore_hour_la: Number.isInteger(ndrHour) && ndrHour >= 0 && ndrHour <= 23 ? ndrHour : 2,
+    restore_minute_la: Number.isInteger(ndrMin) && ndrMin >= 0 && ndrMin <= 59 ? ndrMin : 0,
+    self_produced_mode: selfMode,
+    creator_mode: creatorMode,
+    other_mode: otherMode,
+    max_consecutive_exclude_days: maxDays,
+  };
+
+  const derivedCat = deriveCategory(normalizedRules, cleanBlacklistVids, normalizedNextDayRestore);
 
   return {
     valid: errors.length === 0,
     errors,
     normalized: {
-      schema_version: '1.2.0',
+      schema_version: '1.3.0',
       rule_set_id: ruleSet.rule_set_id || '',
       rule_set_name: (ruleSet.name || '').trim(),
       category: derivedCat,
@@ -398,6 +476,7 @@ export function validateRuleSet(ruleSet) {
         daily_exclude_limit: limit,
       },
       pullback_blacklist_vids: cleanBlacklistVids,
+      next_day_restore: normalizedNextDayRestore,
       rules: normalizedRules,
     },
   };
@@ -410,7 +489,7 @@ export function safeParseRuleConfigJson(
   fallbackId = ''
 ) {
   const empty = {
-    schema_version: '1.2.0',
+    schema_version: '1.3.0',
     rule_set_id: fallbackId,
     rule_set_name: fallbackName,
     category: fallbackCategory,
@@ -420,12 +499,27 @@ export function safeParseRuleConfigJson(
       daily_exclude_limit: null,
     },
     pullback_blacklist_vids: [],
+    next_day_restore: makeDefaultNextDayRestore(false),
     rules: [],
   };
   if (!rawJson || typeof rawJson !== 'string') return empty;
   try {
     const parsed = JSON.parse(rawJson);
     const pgp = parsed.global_params || {};
+    const pndr = parsed.next_day_restore;
+    const parsedNdr = pndr && typeof pndr === 'object'
+      ? {
+          ...makeDefaultNextDayRestore(false),
+          ...pndr,
+          enabled: Boolean(pndr.enabled),
+          restore_hour_la: Number.isFinite(Number(pndr.restore_hour_la)) ? Number(pndr.restore_hour_la) : 2,
+          restore_minute_la: Number.isFinite(Number(pndr.restore_minute_la)) ? Number(pndr.restore_minute_la) : 0,
+          max_consecutive_exclude_days:
+            pndr.max_consecutive_exclude_days === null || pndr.max_consecutive_exclude_days === undefined
+              ? null
+              : Number(pndr.max_consecutive_exclude_days),
+        }
+      : makeDefaultNextDayRestore(false);
     return {
       ...empty,
       ...parsed,
@@ -435,6 +529,7 @@ export function safeParseRuleConfigJson(
         daily_exclude_limit: pgp.daily_exclude_limit ?? null,
       },
       pullback_blacklist_vids: parseBlacklistVids(parsed.pullback_blacklist_vids),
+      next_day_restore: parsedNdr,
       rules: (parsed.rules || []).map((r) => ({
         ...r,
         id: uid('sitem'),

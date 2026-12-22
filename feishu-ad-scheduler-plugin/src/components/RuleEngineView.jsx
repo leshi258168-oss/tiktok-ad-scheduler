@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  Clock,
   Copy,
   Database,
   Edit3,
@@ -19,9 +20,12 @@ import {
   formatConditionText,
   getCategoryLabel,
   getMetricMeta,
+  getRestoreModeShortLabel,
+  makeDefaultNextDayRestore,
   makeEmptyCondition,
   makeEmptyRuleItem,
   makeGmvMaxTemplate,
+  NEXT_DAY_RESTORE_MODES,
   parseBlacklistVids,
   RULE_METRICS,
   RULE_OPERATORS,
@@ -56,6 +60,7 @@ export default function RuleEngineView({
   const [pullbackItems, setPullbackItems] = useState([]);
   const [blacklistVids, setBlacklistVids] = useState([]);
   const [vidDraft, setVidDraft] = useState('');
+  const [nextDayRestore, setNextDayRestore] = useState(() => makeDefaultNextDayRestore(false));
 
   const usageCountMap = useMemo(() => {
     const map = {};
@@ -82,9 +87,10 @@ export default function RuleEngineView({
         name,
         global_params: globalParams,
         pullback_blacklist_vids: blacklistVids,
+        next_day_restore: nextDayRestore,
         rules: combinedRules,
       }),
-    [ruleSetId, name, globalParams, blacklistVids, combinedRules]
+    [ruleSetId, name, globalParams, blacklistVids, nextDayRestore, combinedRules]
   );
 
   const openCreate = (useTemplate = false) => {
@@ -101,6 +107,7 @@ export default function RuleEngineView({
         daily_exclude_limit: tpl.global_params.daily_exclude_limit ?? '',
       });
       setBlacklistVids(tpl.pullback_blacklist_vids || []);
+      setNextDayRestore(tpl.next_day_restore || makeDefaultNextDayRestore(true));
       setExcludeItems(tpl.rules.filter((r) => r.action !== 'pullback'));
       setPullbackItems(tpl.rules.filter((r) => r.action === 'pullback'));
     } else {
@@ -112,6 +119,7 @@ export default function RuleEngineView({
         daily_exclude_limit: '',
       });
       setBlacklistVids([]);
+      setNextDayRestore(makeDefaultNextDayRestore(false));
       setExcludeItems([]);
       setPullbackItems([]);
     }
@@ -131,6 +139,19 @@ export default function RuleEngineView({
       daily_exclude_limit: gp.daily_exclude_limit ?? '',
     });
     setBlacklistVids(parseBlacklistVids(cfg.pullback_blacklist_vids));
+    const ndr = cfg.next_day_restore || makeDefaultNextDayRestore(false);
+    setNextDayRestore({
+      enabled: Boolean(ndr.enabled),
+      restore_hour_la: ndr.restore_hour_la ?? 2,
+      restore_minute_la: ndr.restore_minute_la ?? 0,
+      self_produced_mode: ndr.self_produced_mode || 'all',
+      creator_mode: ndr.creator_mode || 'orders_only',
+      other_mode: ndr.other_mode || 'orders_only',
+      max_consecutive_exclude_days:
+        ndr.max_consecutive_exclude_days === null || ndr.max_consecutive_exclude_days === undefined
+          ? ''
+          : ndr.max_consecutive_exclude_days,
+    });
     setVidDraft('');
     const all = cfg.rules || [];
     setExcludeItems(all.filter((r) => r.action !== 'pullback').map((r) => ({ ...r, action: 'exclude' })));
@@ -213,6 +234,7 @@ export default function RuleEngineView({
       name,
       global_params: globalParams,
       pullback_blacklist_vids: finalVids,
+      next_day_restore: nextDayRestore,
       rules: combinedRules,
     });
     if (!check.valid) return;
@@ -430,6 +452,7 @@ export default function RuleEngineView({
           <div className="task-list">
             {rules.map((rec) => {
               const gp = rec.config?.global_params || {};
+              const ndr = rec.config?.next_day_restore || {};
               const usedBy = usageCountMap[rec.rule_set_id] || 0;
               const blCount = (rec.config?.pullback_blacklist_vids || []).length;
               const allItems = rec.config?.rules || [];
@@ -463,6 +486,12 @@ export default function RuleEngineView({
                               <Ban size={11} /> 黑名单 {blCount} 个VID
                             </span>
                           )}
+                          {ndr.enabled && (
+                            <span className="restore-badge mono-num">
+                              <Clock size={12} /> 次日美西 {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
+                              {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 拉回
+                            </span>
+                          )}
                           <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
                             已关联 {usedBy} 个任务
                           </span>
@@ -478,26 +507,48 @@ export default function RuleEngineView({
                       </label>
                     </div>
 
-                    {(exItems.length > 0 || pbItems.length > 0) ? (
+                    {(exItems.length > 0 || pbItems.length > 0 || ndr.enabled) ? (
                       <div className="rule-preview-list">
                         {exItems.map((r, idx) => (
-                          <div key={`ex-${idx}`} className={`rule-preview-row ${r.enabled === false ? 'is-off' : ''}`}>
-                            <span className="action-tag is-exclude">排除</span>
-                            <span className="rule-preview-name">{r.name}</span>
-                            <span className="rule-preview-conds mono-num">
+                          <div key={`ex-${idx}`} className={`rule-preview-row is-exclude-row ${r.enabled === false ? 'is-off' : ''}`}>
+                            <div className="rule-preview-top">
+                              <span className="action-tag is-exclude">排除</span>
+                              <span className="rule-preview-name">{r.name}</span>
+                            </div>
+                            <div className="rule-preview-conds mono-num">
                               {(r.conditions || []).map(formatConditionText).join(' 且 ')}
-                            </span>
+                            </div>
                           </div>
                         ))}
                         {pbItems.map((r, idx) => (
-                          <div key={`pb-${idx}`} className={`rule-preview-row ${r.enabled === false ? 'is-off' : ''}`}>
-                            <span className="action-tag is-pullback">拉回</span>
-                            <span className="rule-preview-name">{r.name}</span>
-                            <span className="rule-preview-conds mono-num">
+                          <div key={`pb-${idx}`} className={`rule-preview-row is-pullback-row ${r.enabled === false ? 'is-off' : ''}`}>
+                            <div className="rule-preview-top">
+                              <span className="action-tag is-pullback">拉回</span>
+                              <span className="rule-preview-name">{r.name}</span>
+                            </div>
+                            <div className="rule-preview-conds mono-num">
                               {(r.conditions || []).map(formatConditionText).join(' 且 ')}
-                            </span>
+                            </div>
                           </div>
                         ))}
+                        {ndr.enabled && (
+                          <div className="rule-preview-row is-restore-row">
+                            <div className="rule-preview-top">
+                              <span className="action-tag is-restore">次日</span>
+                              <span className="rule-preview-name">
+                                美西 {String(ndr.restore_hour_la ?? 2).padStart(2, '0')}:
+                                {String(ndr.restore_minute_la ?? 0).padStart(2, '0')} 自动释放昨日排除
+                              </span>
+                            </div>
+                            <div className="rule-preview-conds mono-num">
+                              自产：{getRestoreModeShortLabel(ndr.self_produced_mode)} · 达人：
+                              {getRestoreModeShortLabel(ndr.creator_mode)}
+                              {ndr.max_consecutive_exclude_days
+                                ? ` · 连续排除≥${ndr.max_consecutive_exclude_days}天停拉`
+                                : ' · 连续排除不限天数'}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="formula-note">暂未配置排除或拉回条件</div>
@@ -725,6 +776,151 @@ export default function RuleEngineView({
               ))}
             </div>
           )}
+
+          {/* 次日美西定时筛选拉回昨日排除素材（隶属拉回策略面板） */}
+          <div className="restore-subpanel">
+            <div className="blacklist-subhead">
+              <div className="restore-title-row">
+                <Clock size={13} />
+                <span>次日定时拉回昨日排除素材（美西时间）</span>
+              </div>
+              <label className="status-toggle-chip">
+                <span>{nextDayRestore.enabled ? '已开启' : '未开启'}</span>
+                <span className="switch">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(nextDayRestore.enabled)}
+                    onChange={(e) =>
+                      setNextDayRestore((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                  />
+                  <span className="slider" />
+                </span>
+              </label>
+            </div>
+
+            {nextDayRestore.enabled ? (
+              <div className="restore-fields-body">
+                <div className="grid-2">
+                  <div>
+                    <label className="field-label">美西执行时间（自动适配冬夏令时）</label>
+                    <div className="restore-time-row">
+                      <select
+                        className="std-input mono-num"
+                        value={nextDayRestore.restore_hour_la}
+                        onChange={(e) =>
+                          setNextDayRestore((p) => ({ ...p, restore_hour_la: Number(e.target.value) }))
+                        }
+                      >
+                        {Array.from({ length: 24 }, (_, h) => (
+                          <option key={h} value={h}>
+                            {String(h).padStart(2, '0')} 时
+                          </option>
+                        ))}
+                      </select>
+                      <span className="restore-colon">:</span>
+                      <select
+                        className="std-input mono-num"
+                        value={nextDayRestore.restore_minute_la}
+                        onChange={(e) =>
+                          setNextDayRestore((p) => ({ ...p, restore_minute_la: Number(e.target.value) }))
+                        }
+                      >
+                        {[0, 10, 15, 20, 30, 45].map((m) => (
+                          <option key={m} value={m}>
+                            {String(m).padStart(2, '0')} 分
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="field-label">连续排除停拉上限（天）</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      className="std-input mono-num"
+                      value={nextDayRestore.max_consecutive_exclude_days}
+                      placeholder="默认 3（留空不限制）"
+                      onChange={(e) =>
+                        setNextDayRestore((p) => ({
+                          ...p,
+                          max_consecutive_exclude_days: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="grid-2">
+                  <div>
+                    <label className="field-label">自产视频拉回规则</label>
+                    <select
+                      className="std-input"
+                      value={nextDayRestore.self_produced_mode}
+                      onChange={(e) =>
+                        setNextDayRestore((p) => ({ ...p, self_produced_mode: e.target.value }))
+                      }
+                    >
+                      {NEXT_DAY_RESTORE_MODES.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="field-label">达人视频拉回规则</label>
+                    <select
+                      className="std-input"
+                      value={nextDayRestore.creator_mode}
+                      onChange={(e) =>
+                        setNextDayRestore((p) => ({ ...p, creator_mode: e.target.value }))
+                      }
+                    >
+                      {NEXT_DAY_RESTORE_MODES.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="field-label">其他未识别授权视频拉回规则</label>
+                  <select
+                    className="std-input"
+                    value={nextDayRestore.other_mode}
+                    onChange={(e) =>
+                      setNextDayRestore((p) => ({ ...p, other_mode: e.target.value }))
+                    }
+                  >
+                    {NEXT_DAY_RESTORE_MODES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="formula-note">
+                  美西 {String(nextDayRestore.restore_hour_la).padStart(2, '0')}:
+                  {String(nextDayRestore.restore_minute_la).padStart(2, '0')}（对应北京冬令时{' '}
+                  {String((nextDayRestore.restore_hour_la + 16) % 24).padStart(2, '0')}:
+                  {String(nextDayRestore.restore_minute_la).padStart(2, '0')} / 夏令时{' '}
+                  {String((nextDayRestore.restore_hour_la + 15) % 24).padStart(2, '0')}:
+                  {String(nextDayRestore.restore_minute_la).padStart(2, '0')}）
+                  自动筛选释放昨日系统排除的素材；自动剔除黑名单 VID、昨日已提前拉回及连续排除满上限的素材。
+                </div>
+              </div>
+            ) : (
+              <div className="section-hint">
+                开启后，系统会在次日美西指定时间按视频类型自动释放昨日排除的素材（防止广告池越排越空）。
+              </div>
+            )}
+          </div>
 
           {/* 黑名单视频 VID 区块（隶属拉回策略面板，最高优先级拦截） */}
           <div className="blacklist-subpanel">
