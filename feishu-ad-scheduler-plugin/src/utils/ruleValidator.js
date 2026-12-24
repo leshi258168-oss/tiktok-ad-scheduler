@@ -100,9 +100,51 @@ export function makeDefaultBoostStopRules() {
   ];
 }
 
+export function makeDefaultModuleSwitches(overrides = {}) {
+  return {
+    exclude_enabled: true,
+    pullback_enabled: true,
+    next_day_restore_enabled: false,
+    boost_start_enabled: false,
+    boost_stop_enabled: false,
+    ...overrides,
+  };
+}
+
+export function resolveModuleSwitches(cfg = {}) {
+  const raw =
+    cfg?.module_switches && typeof cfg.module_switches === 'object' ? cfg.module_switches : {};
+  const ndr =
+    cfg?.next_day_restore && typeof cfg.next_day_restore === 'object' ? cfg.next_day_restore : {};
+  const bc = cfg?.boost_config && typeof cfg.boost_config === 'object' ? cfg.boost_config : {};
+  const legacyBoost = Boolean(bc.enabled);
+  return {
+    exclude_enabled: 'exclude_enabled' in raw ? Boolean(raw.exclude_enabled) : true,
+    pullback_enabled: 'pullback_enabled' in raw ? Boolean(raw.pullback_enabled) : true,
+    next_day_restore_enabled:
+      'next_day_restore_enabled' in raw
+        ? Boolean(raw.next_day_restore_enabled)
+        : Boolean(ndr.enabled),
+    boost_start_enabled:
+      'boost_start_enabled' in raw
+        ? Boolean(raw.boost_start_enabled)
+        : 'start_enabled' in bc
+          ? Boolean(bc.start_enabled)
+          : legacyBoost,
+    boost_stop_enabled:
+      'boost_stop_enabled' in raw
+        ? Boolean(raw.boost_stop_enabled)
+        : 'stop_enabled' in bc
+          ? Boolean(bc.stop_enabled)
+          : legacyBoost,
+  };
+}
+
 export function makeDefaultBoostConfig(enabled = false) {
   return {
     enabled: Boolean(enabled),
+    start_enabled: Boolean(enabled),
+    stop_enabled: Boolean(enabled),
     daily_budget_usd: 10,
     schedule_mode: 'today_2222',
     duration_hours: 12,
@@ -258,6 +300,13 @@ export function makeGmvMaxTemplate() {
   return {
     name: 'GMV Max-美国完整策略 v3.2',
     enabled: true,
+    module_switches: makeDefaultModuleSwitches({
+      exclude_enabled: true,
+      pullback_enabled: true,
+      next_day_restore_enabled: true,
+      boost_start_enabled: false,
+      boost_stop_enabled: false,
+    }),
     global_params: {
       target_roi: null,
       target_cpa_basis: 'shop_7d_full_day_aov',
@@ -553,24 +602,27 @@ export function validateRuleSet(ruleSet) {
     }
   }
 
+  const sw = resolveModuleSwitches(ruleSet);
   const rules = ruleSet?.rules || [];
   const cleanBlacklistVids = parseBlacklistVids(ruleSet?.pullback_blacklist_vids);
   const normalizedRules = [];
 
   rules.forEach((r, rIdx) => {
-    const labelPrefix = r.action === 'pullback' ? '拉回策略' : '排除策略';
-    if (!r.name?.trim()) {
+    const isPullback = r.action === 'pullback';
+    const labelPrefix = isPullback ? '拉回策略' : '排除策略';
+    const shouldValidate = isPullback ? sw.pullback_enabled : sw.exclude_enabled;
+    if (shouldValidate && !r.name?.trim()) {
       errors.push(`有未填写名称的${labelPrefix}`);
     }
     const conds = r.conditions || [];
-    if (conds.length === 0) {
+    if (shouldValidate && conds.length === 0) {
       errors.push(`${labelPrefix}「${r.name || '未命名'}」至少需要 1 个判定条件`);
     }
     const cleanConds = conds.map((c, cIdx) => {
       const meta = getMetricMeta(c.metric);
       if (meta.kind === 'enum') {
         const enumVal = String(c.value || '').trim();
-        if (!enumVal) {
+        if (shouldValidate && !enumVal) {
           errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 请选择视频类型`);
         }
         return {
@@ -583,10 +635,11 @@ export function validateRuleSet(ruleSet) {
 
       if (c.value_type === 'formula_ratio') {
         const rawPct = Number(c.ratio);
-        if (!Number.isFinite(rawPct) || rawPct <= 0 || rawPct > 500) {
+        if (shouldValidate && (!Number.isFinite(rawPct) || rawPct <= 0 || rawPct > 500)) {
           errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的目标CPA百分比必须在 1%–500% 之间`);
         }
-        const ratioDecimal = Math.round((rawPct / 100) * 10000) / 10000;
+        const safePct = Number.isFinite(rawPct) && rawPct > 0 ? rawPct : 80;
+        const ratioDecimal = Math.round((safePct / 100) * 10000) / 10000;
         return {
           metric: c.metric,
           op: c.op,
@@ -598,7 +651,7 @@ export function validateRuleSet(ruleSet) {
 
       if (c.value_type === 'formula_offset' || c.value_type === 'formula') {
         const off = Number(c.offset);
-        if (!Number.isFinite(off)) {
+        if (shouldValidate && !Number.isFinite(off)) {
           errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的偏移量必须是有效数字`);
         }
         return {
@@ -606,26 +659,26 @@ export function validateRuleSet(ruleSet) {
           op: c.op,
           value_type: 'formula_offset',
           base_metric: c.base_metric || 'target_cpa',
-          offset: off,
+          offset: Number.isFinite(off) ? off : 0,
         };
       }
 
       const val = Number(c.value);
-      if (!Number.isFinite(val) || val < 0) {
+      if (shouldValidate && (!Number.isFinite(val) || val < 0)) {
         errors.push(`${labelPrefix}「${r.name || '未命名'}」条件 ${cIdx + 1} 的阈值必须为非负数字`);
       }
       return {
         metric: c.metric,
         op: c.op,
         value_type: 'constant',
-        value: val,
+        value: Number.isFinite(val) && val >= 0 ? val : 0,
       };
     });
 
     normalizedRules.push({
       rule_code: (r.rule_code || `strategy_${rIdx + 1}`).trim(),
       name: (r.name || '').trim(),
-      action: r.action === 'pullback' ? 'pullback' : 'exclude',
+      action: isPullback ? 'pullback' : 'exclude',
       enabled: r.enabled !== false,
       logic: 'AND',
       conditions: cleanConds,
@@ -633,7 +686,7 @@ export function validateRuleSet(ruleSet) {
   });
 
   const rawNdr = ruleSet?.next_day_restore || makeDefaultNextDayRestore(false);
-  const ndrEnabled = Boolean(rawNdr.enabled);
+  const ndrEnabled = Boolean(sw.next_day_restore_enabled);
   const ndrHour = Number(rawNdr.restore_hour_la ?? 2);
   const ndrMin = Number(rawNdr.restore_minute_la ?? 0);
   const validModes = new Set(NEXT_DAY_RESTORE_MODES.map((m) => m.value));
@@ -674,32 +727,34 @@ export function validateRuleSet(ruleSet) {
   };
 
   const rawBoost = ruleSet?.boost_config || makeDefaultBoostConfig(false);
-  const boostEnabled = Boolean(rawBoost.enabled);
+  const boostStartEnabled = Boolean(sw.boost_start_enabled);
+  const boostStopEnabled = Boolean(sw.boost_stop_enabled);
+  const boostAnyEnabled = boostStartEnabled || boostStopEnabled;
   const validBoostScheduleModes = new Set(BOOST_SCHEDULE_MODES.map((m) => m.value));
   const boostScheduleMode = validBoostScheduleModes.has(rawBoost.schedule_mode)
     ? rawBoost.schedule_mode
     : 'today_2222';
 
   const budgetVal = Number(rawBoost.daily_budget_usd);
-  if (boostEnabled && (!Number.isFinite(budgetVal) || budgetVal < 10)) {
-    errors.push('加热策略「单条视频加热日预算」必须 ≥ 10 USD（TikTok 官方最低要求）');
+  if (boostStartEnabled && (!Number.isFinite(budgetVal) || budgetVal < 10)) {
+    errors.push('开启加热「单条视频加热日预算」必须 ≥ 10 USD（TikTok 官方最低要求）');
   }
 
   const durHours = Number(rawBoost.duration_hours);
-  if (boostEnabled && boostScheduleMode === 'hours_later') {
+  if (boostStartEnabled && boostScheduleMode === 'hours_later') {
     if (!Number.isFinite(durHours) || durHours <= 0 || durHours > 720) {
-      errors.push('加热策略「自定义加热时长」必须在 0.5–720 小时之间');
+      errors.push('开启加热「自定义加热时长」必须在 0.5–720 小时之间');
     }
   }
 
   const nextDayHour = Number(rawBoost.next_day_end_hour_la ?? 23);
   const nextDayMin = Number(rawBoost.next_day_end_minute_la ?? 59);
-  if (boostEnabled && boostScheduleMode === 'next_day_time') {
+  if (boostStartEnabled && boostScheduleMode === 'next_day_time') {
     if (!Number.isInteger(nextDayHour) || nextDayHour < 0 || nextDayHour > 23) {
-      errors.push('加热策略「第二天结束小时」必须在 0–23 之间');
+      errors.push('开启加热「第二天结束小时」必须在 0–23 之间');
     }
     if (!Number.isInteger(nextDayMin) || nextDayMin < 0 || nextDayMin > 59) {
-      errors.push('加热策略「第二天结束分钟」必须在 0–59 之间');
+      errors.push('开启加热「第二天结束分钟」必须在 0–59 之间');
     }
   }
 
@@ -711,10 +766,10 @@ export function validateRuleSet(ruleSet) {
   if (!maxConcBlank) {
     maxConcurrent = Number(rawBoost.max_concurrent_videos);
     if (
-      boostEnabled &&
+      boostStartEnabled &&
       (!Number.isFinite(maxConcurrent) || !Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 100)
     ) {
-      errors.push('加热策略「单计划同时加热视频上限」必须为 1–100 的正整数（或留空不限制）');
+      errors.push('开启加热「单计划同时加热视频上限」必须为 1–100 的正整数（或留空不限制）');
     }
   }
 
@@ -723,22 +778,35 @@ export function validateRuleSet(ruleSet) {
     '执行加热规则',
     'boost_start',
     errors,
-    boostEnabled
+    boostStartEnabled
   );
   const normalizedBoostStopRules = normalizeRuleListForSave(
     rawBoost.stop_rules || [],
     '停止加热规则',
     'boost_stop',
     errors,
-    boostEnabled
+    boostStopEnabled
   );
 
-  if (boostEnabled && normalizedBoostStartRules.length === 0 && normalizedBoostStopRules.length === 0) {
-    errors.push('已开启加热策略，请至少保留 1 条执行加热或停止加热规则');
+  if (boostStartEnabled && normalizedBoostStartRules.length === 0) {
+    errors.push('已开启「开启加热」，请至少保留 1 条执行加热规则');
+  }
+  if (boostStopEnabled && normalizedBoostStopRules.length === 0) {
+    errors.push('已开启「停止加热」，请至少保留 1 条停止加热规则');
   }
 
+  const normalizedModuleSwitches = {
+    exclude_enabled: Boolean(sw.exclude_enabled),
+    pullback_enabled: Boolean(sw.pullback_enabled),
+    next_day_restore_enabled: ndrEnabled,
+    boost_start_enabled: boostStartEnabled,
+    boost_stop_enabled: boostStopEnabled,
+  };
+
   const normalizedBoostConfig = {
-    enabled: boostEnabled,
+    enabled: boostAnyEnabled,
+    start_enabled: boostStartEnabled,
+    stop_enabled: boostStopEnabled,
     daily_budget_usd: Number.isFinite(budgetVal) && budgetVal >= 10 ? Math.round(budgetVal * 100) / 100 : 10,
     schedule_mode: boostScheduleMode,
     duration_hours: Number.isFinite(durHours) && durHours > 0 ? Math.round(durHours * 100) / 100 : 12,
@@ -758,10 +826,11 @@ export function validateRuleSet(ruleSet) {
     valid: errors.length === 0,
     errors,
     normalized: {
-      schema_version: '1.4.0',
+      schema_version: '1.5.0',
       rule_set_id: ruleSet.rule_set_id || '',
       rule_set_name: (ruleSet.name || '').trim(),
       category: derivedCat,
+      module_switches: normalizedModuleSwitches,
       global_params: {
         target_roi: null,
         target_cpa_basis: gp.target_cpa_basis || 'shop_7d_full_day_aov',
@@ -782,10 +851,11 @@ export function safeParseRuleConfigJson(
   fallbackId = ''
 ) {
   const empty = {
-    schema_version: '1.4.0',
+    schema_version: '1.5.0',
     rule_set_id: fallbackId,
     rule_set_name: fallbackName,
     category: fallbackCategory,
+    module_switches: makeDefaultModuleSwitches(),
     global_params: {
       target_roi: null,
       target_cpa_basis: 'shop_7d_full_day_aov',
@@ -799,13 +869,14 @@ export function safeParseRuleConfigJson(
   if (!rawJson || typeof rawJson !== 'string') return empty;
   try {
     const parsed = JSON.parse(rawJson);
+    const parsedSwitches = resolveModuleSwitches(parsed);
     const pgp = parsed.global_params || {};
     const pndr = parsed.next_day_restore;
     const parsedNdr = pndr && typeof pndr === 'object'
       ? {
           ...makeDefaultNextDayRestore(false),
           ...pndr,
-          enabled: Boolean(pndr.enabled),
+          enabled: parsedSwitches.next_day_restore_enabled,
           non_self_produced_mode: pndr.non_self_produced_mode || pndr.creator_mode || pndr.other_mode || 'orders_only',
           restore_hour_la: Number.isFinite(Number(pndr.restore_hour_la)) ? Number(pndr.restore_hour_la) : 2,
           restore_minute_la: Number.isFinite(Number(pndr.restore_minute_la)) ? Number(pndr.restore_minute_la) : 0,
@@ -814,13 +885,15 @@ export function safeParseRuleConfigJson(
               ? null
               : Number(pndr.max_consecutive_exclude_days),
         }
-      : makeDefaultNextDayRestore(false);
+      : makeDefaultNextDayRestore(parsedSwitches.next_day_restore_enabled);
     const pbc = parsed.boost_config;
     const parsedBoost = pbc && typeof pbc === 'object'
       ? {
           ...makeDefaultBoostConfig(false),
           ...pbc,
-          enabled: Boolean(pbc.enabled),
+          enabled: parsedSwitches.boost_start_enabled || parsedSwitches.boost_stop_enabled,
+          start_enabled: parsedSwitches.boost_start_enabled,
+          stop_enabled: parsedSwitches.boost_stop_enabled,
           daily_budget_usd: Number.isFinite(Number(pbc.daily_budget_usd)) ? Number(pbc.daily_budget_usd) : 10,
           schedule_mode: pbc.schedule_mode || 'today_2222',
           duration_hours: Number.isFinite(Number(pbc.duration_hours)) ? Number(pbc.duration_hours) : 12,
@@ -853,6 +926,7 @@ export function safeParseRuleConfigJson(
     return {
       ...empty,
       ...parsed,
+      module_switches: parsedSwitches,
       global_params: {
         target_roi: pgp.target_roi ?? null,
         target_cpa_basis: pgp.target_cpa_basis || 'shop_7d_full_day_aov',

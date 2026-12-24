@@ -3223,3 +3223,131 @@ body,
     margin-left: auto;
   }
 }
+
+/* 5 维功能模块独立开关 */
+.module-switches-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle, #f7f9fc);
+  border: 1px solid var(--border);
+}
+
+.module-switches-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.module-switch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface, #ffffff);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, opacity 0.15s;
+}
+
+.module-switch-chip.is-off {
+  opacity: 0.65;
+  color: var(--text-3);
+}
+
+.module-switch-chip.is-on.is-exclude {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.module-switch-chip.is-on.is-pullback {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.module-switch-chip.is-on.is-restore {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.module-switch-chip.is-on.is-boost-start {
+  border-color: #fed7aa;
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.module-switch-chip.is-on.is-boost-stop {
+  border-color: #e9d5ff;
+  background: #faf5ff;
+  color: #7e22ce;
+}
+
+.step-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.step-card.is-module-off,
+.boost-rules-section.is-module-off {
+  opacity: 0.85;
+}
+
+.switch-mini-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.switch-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.switch-mini-pill.is-off {
+  background: #eef1f5;
+  color: #9ca3af;
+}
+
+.switch-mini-pill.is-on.is-exclude {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.switch-mini-pill.is-on.is-pullback {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.switch-mini-pill.is-on.is-restore {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.switch-mini-pill.is-on.is-boost-start {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.switch-mini-pill.is-on.is-boost-stop {
+  background: #f3e8ff;
+  color: #7e22ce;
+}
