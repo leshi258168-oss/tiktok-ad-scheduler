@@ -181,13 +181,15 @@ export default function RuleEngineView({
     });
     setBlacklistVids(parseBlacklistVids(cfg.pullback_blacklist_vids));
     const ndr = cfg.next_day_restore || makeDefaultNextDayRestore(false);
+    const nonSelfMode = ndr.non_self_produced_mode || ndr.creator_mode || ndr.other_mode || 'orders_only';
     setNextDayRestore({
       enabled: Boolean(ndr.enabled),
       restore_hour_la: ndr.restore_hour_la ?? 2,
       restore_minute_la: ndr.restore_minute_la ?? 0,
       self_produced_mode: ndr.self_produced_mode || 'all',
-      creator_mode: ndr.creator_mode || 'orders_only',
-      other_mode: ndr.other_mode || 'orders_only',
+      non_self_produced_mode: nonSelfMode,
+      creator_mode: nonSelfMode,
+      other_mode: nonSelfMode,
       max_consecutive_exclude_days:
         ndr.max_consecutive_exclude_days === null || ndr.max_consecutive_exclude_days === undefined
           ? ''
@@ -668,8 +670,10 @@ export default function RuleEngineView({
                                   </span>
                                 </div>
                                 <div className="rule-preview-conds mono-num">
-                                  自产：{getRestoreModeShortLabel(ndr.self_produced_mode)} · 达人：
-                                  {getRestoreModeShortLabel(ndr.creator_mode)}
+                                  自产：{getRestoreModeShortLabel(ndr.self_produced_mode)} · 非自产：
+                                  {getRestoreModeShortLabel(
+                                    ndr.non_self_produced_mode || ndr.creator_mode || ndr.other_mode
+                                  )}
                                   {ndr.max_consecutive_exclude_days
                                     ? ` · 连续排除≥${ndr.max_consecutive_exclude_days}天停拉`
                                     : ' · 连续排除不限天数'}
@@ -1120,13 +1124,24 @@ export default function RuleEngineView({
                     </select>
                   </div>
                   <div>
-                    <label className="field-label">达人视频拉回规则</label>
+                    <label className="field-label">非自产视频拉回规则</label>
                     <select
                       className="std-input"
-                      value={nextDayRestore.creator_mode}
-                      onChange={(e) =>
-                        setNextDayRestore((p) => ({ ...p, creator_mode: e.target.value }))
+                      value={
+                        nextDayRestore.non_self_produced_mode ||
+                        nextDayRestore.creator_mode ||
+                        nextDayRestore.other_mode ||
+                        'orders_only'
                       }
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setNextDayRestore((p) => ({
+                          ...p,
+                          non_self_produced_mode: v,
+                          creator_mode: v,
+                          other_mode: v,
+                        }));
+                      }}
                     >
                       {NEXT_DAY_RESTORE_MODES.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1135,23 +1150,6 @@ export default function RuleEngineView({
                       ))}
                     </select>
                   </div>
-                </div>
-
-                <div>
-                  <label className="field-label">其他未识别授权视频拉回规则</label>
-                  <select
-                    className="std-input"
-                    value={nextDayRestore.other_mode}
-                    onChange={(e) =>
-                      setNextDayRestore((p) => ({ ...p, other_mode: e.target.value }))
-                    }
-                  >
-                    {NEXT_DAY_RESTORE_MODES.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
 
                 <div className="formula-note">

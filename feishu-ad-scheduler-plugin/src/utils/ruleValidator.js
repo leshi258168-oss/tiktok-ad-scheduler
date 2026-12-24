@@ -2,9 +2,15 @@ import { uid } from './scheduleValidator.js';
 
 export const VIDEO_TYPE_OPTIONS = [
   { value: 'self_produced', label: '自产视频' },
-  { value: 'creator', label: '达人视频' },
-  { value: 'other', label: '其他视频' },
+  { value: 'non_self_produced', label: '非自产视频' },
 ];
+
+export function normalizeVideoType(val) {
+  const v = String(val || '').trim().toLowerCase();
+  if (v === 'self_produced') return 'self_produced';
+  if (v === 'non_self_produced' || v === 'creator' || v === 'other') return 'non_self_produced';
+  return 'self_produced';
+}
 
 export const NEXT_DAY_RESTORE_MODES = [
   { value: 'all', label: '全部拉回（含昨日 0 单）', shortLabel: '全拉' },
@@ -23,6 +29,7 @@ export function makeDefaultNextDayRestore(enabled = false) {
     restore_hour_la: 2,
     restore_minute_la: 0,
     self_produced_mode: 'all',
+    non_self_produced_mode: 'orders_only',
     creator_mode: 'orders_only',
     other_mode: 'orders_only',
     max_consecutive_exclude_days: 3,
@@ -148,7 +155,8 @@ export function getMetricMeta(metric) {
 }
 
 export function getVideoTypeLabel(val) {
-  return VIDEO_TYPE_OPTIONS.find((o) => o.value === val)?.label || val || '未知类型';
+  const norm = normalizeVideoType(val);
+  return VIDEO_TYPE_OPTIONS.find((o) => o.value === norm)?.label || val || '未知类型';
 }
 
 export function getOpLabel(op, isEnum = false) {
@@ -389,8 +397,9 @@ export function formatRuleSetSummary(config) {
     const streakNote = ndr.max_consecutive_exclude_days
       ? `, 连续≥${ndr.max_consecutive_exclude_days}天停拉`
       : '';
+    const nonSelfMode = ndr.non_self_produced_mode || ndr.creator_mode || ndr.other_mode || 'orders_only';
     parts.push(
-      `[次日拉回] 美西${hh}:${mm}(自产:${getRestoreModeShortLabel(ndr.self_produced_mode)}/达人:${getRestoreModeShortLabel(ndr.creator_mode)}${streakNote})`
+      `[次日拉回] 美西${hh}:${mm}(自产:${getRestoreModeShortLabel(ndr.self_produced_mode)}/非自产:${getRestoreModeShortLabel(nonSelfMode)}${streakNote})`
     );
   }
   const activeItems = (config.rules || []).filter((r) => r.enabled !== false);
@@ -445,7 +454,7 @@ function normalizeRuleListForSave(ruleItems, labelPrefix, defaultAction, errors,
           metric: c.metric,
           op: c.op === '!=' ? '!=' : '==',
           value_type: 'enum',
-          value: enumVal || 'self_produced',
+          value: enumVal ? normalizeVideoType(enumVal) : 'self_produced',
         };
       }
 
@@ -517,7 +526,7 @@ function hydrateConditionsForUi(conditions = []) {
       ...c,
       id: uid('cond'),
       value_type: vType || 'constant',
-      value: c.value ?? (meta.kind === 'enum' ? 'self_produced' : 0),
+      value: meta.kind === 'enum' ? normalizeVideoType(c.value) : (c.value ?? 0),
       base_metric: c.base_metric || 'target_cpa',
       offset: c.offset ?? 0,
       ratio: uiRatio,
@@ -568,7 +577,7 @@ export function validateRuleSet(ruleSet) {
           metric: c.metric,
           op: c.op === '!=' ? '!=' : '==',
           value_type: 'enum',
-          value: enumVal || 'self_produced',
+          value: enumVal ? normalizeVideoType(enumVal) : 'self_produced',
         };
       }
 
@@ -629,8 +638,8 @@ export function validateRuleSet(ruleSet) {
   const ndrMin = Number(rawNdr.restore_minute_la ?? 0);
   const validModes = new Set(NEXT_DAY_RESTORE_MODES.map((m) => m.value));
   const selfMode = validModes.has(rawNdr.self_produced_mode) ? rawNdr.self_produced_mode : 'all';
-  const creatorMode = validModes.has(rawNdr.creator_mode) ? rawNdr.creator_mode : 'orders_only';
-  const otherMode = validModes.has(rawNdr.other_mode) ? rawNdr.other_mode : 'orders_only';
+  const rawNonSelfMode = rawNdr.non_self_produced_mode || rawNdr.creator_mode || rawNdr.other_mode;
+  const nonSelfMode = validModes.has(rawNonSelfMode) ? rawNonSelfMode : 'orders_only';
 
   const maxDaysBlank =
     rawNdr.max_consecutive_exclude_days === '' ||
@@ -658,8 +667,9 @@ export function validateRuleSet(ruleSet) {
     restore_hour_la: Number.isInteger(ndrHour) && ndrHour >= 0 && ndrHour <= 23 ? ndrHour : 2,
     restore_minute_la: Number.isInteger(ndrMin) && ndrMin >= 0 && ndrMin <= 59 ? ndrMin : 0,
     self_produced_mode: selfMode,
-    creator_mode: creatorMode,
-    other_mode: otherMode,
+    non_self_produced_mode: nonSelfMode,
+    creator_mode: nonSelfMode,
+    other_mode: nonSelfMode,
     max_consecutive_exclude_days: maxDays,
   };
 
@@ -796,6 +806,7 @@ export function safeParseRuleConfigJson(
           ...makeDefaultNextDayRestore(false),
           ...pndr,
           enabled: Boolean(pndr.enabled),
+          non_self_produced_mode: pndr.non_self_produced_mode || pndr.creator_mode || pndr.other_mode || 'orders_only',
           restore_hour_la: Number.isFinite(Number(pndr.restore_hour_la)) ? Number(pndr.restore_hour_la) : 2,
           restore_minute_la: Number.isFinite(Number(pndr.restore_minute_la)) ? Number(pndr.restore_minute_la) : 0,
           max_consecutive_exclude_days:
