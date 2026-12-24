@@ -3351,3 +3351,151 @@ body,
   background: #f3e8ff;
   color: #7e22ce;
 }
+
+.switch-mini-pill.is-clickable {
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+
+.switch-mini-pill.is-clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
+}
+
+.switch-mini-pill.is-clickable.is-off:hover {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.switch-mini-pill.is-busy {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* 可折叠卡片头部：标题快改 + 更新时间 + 快捷编辑 + 状态徽标 */
+.strategy-title-group,
+.task-collapse-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inline-edit-name-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s;
+}
+
+.inline-edit-name-btn:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.inline-rename-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 140px;
+}
+
+.inline-rename-input {
+  flex: 1;
+  min-width: 100px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--primary);
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: #ffffff;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(47, 107, 255, 0.14);
+}
+
+.inline-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.inline-rename-btn.is-save {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.collapse-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.head-updated-time {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.head-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, #d5dbe6);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.head-edit-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+@media (max-width: 640px) {
+  .strategy-collapse-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .collapse-head-right {
+    width: 100%;
+    justify-content: flex-end;
+    padding-left: 22px;
+  }
+
+  .head-updated-time {
+    margin-right: auto;
+  }
+}

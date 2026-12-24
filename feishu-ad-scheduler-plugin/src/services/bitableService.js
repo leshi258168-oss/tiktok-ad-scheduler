@@ -1,4 +1,5 @@
-import { bitable, FieldType } from '@lark-base-open/js-sdk';
+import * as larkBaseSdk from '@lark-base-open/js-sdk';
+const { bitable, FieldType, PermissionEntity, OperationType } = larkBaseSdk;
 import {
   formatBeijingNow,
   formatScheduleSummary,
@@ -8,6 +9,7 @@ import {
 import {
   formatRuleSetSummary,
   makeGmvMaxTemplate,
+  resolveModuleSwitches,
   safeParseRuleConfigJson,
   validateRuleSet,
 } from '../utils/ruleValidator.js';
@@ -200,6 +202,7 @@ class BitableService {
     this.assetTable = null;
     this.currentUserId = '';
     this.ownerUserId = '';
+    this.hasBaseManagePerm = null; // true=多维表格管理员/所有者, false=非管理员, null=降级按 owner 判定
     this.systemFieldMap = {};
     this.ruleFieldMap = {};
     this.assetFieldMap = {};
@@ -211,6 +214,38 @@ class BitableService {
     if (this.mode === 'local') return true;
     if (!this.ownerUserId) return true;
     return Boolean(this.currentUserId && this.currentUserId === this.ownerUserId);
+  }
+
+  isAdmin() {
+    if (this.mode === 'local') return true;
+    if (this.hasBaseManagePerm === true) return true;
+    if (this.hasBaseManagePerm === false) {
+      return Boolean(this.ownerUserId && this.currentUserId && this.currentUserId === this.ownerUserId);
+    }
+    return this.isOwner();
+  }
+
+  async _detectBaseManagePerm() {
+    try {
+      if (
+        PermissionEntity &&
+        OperationType &&
+        typeof bitable?.base?.getPermission === 'function'
+      ) {
+        const canManage = await withTimeout(
+          bitable.base.getPermission({
+            entity: PermissionEntity.Base,
+            type: OperationType.Manageable,
+          }),
+          2000
+        );
+        this.hasBaseManagePerm = Boolean(canManage);
+        return;
+      }
+    } catch {
+      // 忽略 SDK 不支持或超时，降级走 owner 判定
+    }
+    this.hasBaseManagePerm = null;
   }
 
   async _findTableByName(targetName) {
@@ -284,6 +319,7 @@ class BitableService {
         } catch {
           this.currentUserId = '';
         }
+        await this._detectBaseManagePerm();
         await this._resolveTables();
         const taskSchema = await this.reloadTaskSchema();
         const ruleSchema = await this.reloadRuleSchema();
@@ -293,6 +329,7 @@ class BitableService {
           ...taskSchema,
           ...ruleSchema,
           ...assetSchema,
+          isAdmin: this.isAdmin(),
         };
       }
     } catch {
@@ -327,6 +364,7 @@ class BitableService {
       hierarchyFields: this.hierarchyFields,
       allTextFields: this.allTextFields,
       isOwner: true,
+      isAdmin: true,
     };
   }
 
@@ -501,6 +539,7 @@ class BitableService {
       hierarchyFields: this.hierarchyFields,
       allTextFields: this.allTextFields,
       isOwner: this.isOwner(),
+      isAdmin: this.isAdmin(),
     };
   }
 
@@ -836,6 +875,9 @@ class BitableService {
   }
 
   async deleteTask(recordId) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可删除定时编排');
+    }
     if (this.mode === 'local') {
       const list = await this.listTasks();
       localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(list.filter((t) => t.id !== recordId)));
@@ -991,12 +1033,83 @@ class BitableService {
   }
 
   async deleteRule(recordId) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可删除策略');
+    }
     if (this.mode === 'local') {
       const list = await this.listRules();
       localStorage.setItem(LOCAL_RULES_KEY, JSON.stringify(list.filter((r) => r.id !== recordId)));
       return;
     }
     await this.ruleTable.deleteRecord(recordId);
+  }
+
+  async quickRenameRule(rec, newName) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可快捷修改策略名称');
+    }
+    const cleanName = String(newName || '').trim();
+    if (!cleanName) {
+      throw new Error('策略名称不能为空');
+    }
+    const cfg = rec.config || {};
+    const sw = resolveModuleSwitches(cfg);
+    const check = validateRuleSet({
+      rule_set_id: rec.rule_set_id,
+      name: cleanName,
+      module_switches: sw,
+      global_params: cfg.global_params || {},
+      pullback_blacklist_vids: cfg.pullback_blacklist_vids || [],
+      next_day_restore: { ...(cfg.next_day_restore || {}), enabled: sw.next_day_restore_enabled },
+      boost_config: {
+        ...(cfg.boost_config || {}),
+        enabled: sw.boost_start_enabled || sw.boost_stop_enabled,
+        start_enabled: sw.boost_start_enabled,
+        stop_enabled: sw.boost_stop_enabled,
+      },
+      rules: cfg.rules || [],
+    });
+    const normalized = check.valid
+      ? check.normalized
+      : { ...cfg, rule_set_id: rec.rule_set_id, rule_set_name: cleanName };
+    return await this.saveRule({
+      id: rec.id,
+      rule_set_id: rec.rule_set_id,
+      enabled: rec.enabled,
+      normalized,
+    });
+  }
+
+  async quickToggleRuleSwitch(rec, switchKey) {
+    const cfg = rec.config || {};
+    const curSw = resolveModuleSwitches(cfg);
+    const nextVal = !curSw[switchKey];
+    const nextSw = { ...curSw, [switchKey]: nextVal };
+    const check = validateRuleSet({
+      rule_set_id: rec.rule_set_id,
+      name: rec.name,
+      module_switches: nextSw,
+      global_params: cfg.global_params || {},
+      pullback_blacklist_vids: cfg.pullback_blacklist_vids || [],
+      next_day_restore: { ...(cfg.next_day_restore || {}), enabled: nextSw.next_day_restore_enabled },
+      boost_config: {
+        ...(cfg.boost_config || {}),
+        enabled: nextSw.boost_start_enabled || nextSw.boost_stop_enabled,
+        start_enabled: nextSw.boost_start_enabled,
+        stop_enabled: nextSw.boost_stop_enabled,
+      },
+      rules: cfg.rules || [],
+    });
+    if (!check.valid) {
+      throw new Error(check.errors[0] || '该维度规则尚未配置完整，请点「编辑」补充后再开启');
+    }
+    await this.saveRule({
+      id: rec.id,
+      rule_set_id: rec.rule_set_id,
+      enabled: rec.enabled,
+      normalized: check.normalized,
+    });
+    return nextVal;
   }
 
   // ==================== 资产映射 CRUD ====================
@@ -1065,6 +1178,9 @@ class BitableService {
   }
 
   async saveAsset(assetObj) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可保存资产映射');
+    }
     const assetId =
       assetObj.asset_id ||
       `ast_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
@@ -1128,6 +1244,9 @@ class BitableService {
   }
 
   async toggleAssetEnabled(recordId, enabled) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可管理资产映射');
+    }
     const nowStr = formatBeijingNow();
     if (this.mode === 'local') {
       const list = await this.listAssets();
@@ -1146,6 +1265,9 @@ class BitableService {
   }
 
   async bindTaskAsset(taskRecordId, assetId) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可绑定资产映射');
+    }
     if (!taskRecordId || !assetId) return;
     const nowStr = formatBeijingNow();
     if (this.mode === 'local') {
@@ -1168,6 +1290,9 @@ class BitableService {
   }
 
   async deleteAsset(recordId) {
+    if (!this.isAdmin()) {
+      throw new Error('仅管理员以上权限可删除资产映射');
+    }
     if (this.mode === 'local') {
       const list = await this.listAssets();
       localStorage.setItem(LOCAL_ASSETS_KEY, JSON.stringify(list.filter((a) => a.id !== recordId)));

@@ -2,6 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   Database,
   Edit3,
@@ -33,9 +37,17 @@ function extractTaskBizNames(task, hierarchyFields = []) {
   };
 }
 
+function formatCompactUpdatedAt(str) {
+  const s = String(str || '').trim();
+  if (!s) return '—';
+  const m = s.match(/^\d{4}-(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+
 export default function AssetMappingView({
   assets = [],
   tasks = [],
+  isAdmin = true,
   hierarchyFields = [],
   missingAssetColumns = [],
   hasAssetTable = true,
@@ -48,6 +60,7 @@ export default function AssetMappingView({
 }) {
   const [subView, setSubView] = useState('list'); // list | form
   const [searchText, setSearchText] = useState('');
+  const [expandedAssetMap, setExpandedAssetMap] = useState({});
   const [editingId, setEditingId] = useState(null);
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [form, setForm] = useState({
@@ -148,6 +161,27 @@ export default function AssetMappingView({
   }, [assets, searchText]);
 
   const validation = useMemo(() => validateAssetRecord(form), [form]);
+
+  const toggleAssetExpand = (id) => {
+    setExpandedAssetMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allAssetsExpanded = useMemo(
+    () => filteredAssets.length > 0 && filteredAssets.every((a) => Boolean(expandedAssetMap[a.id])),
+    [filteredAssets, expandedAssetMap]
+  );
+
+  const handleToggleExpandAllAssets = () => {
+    if (allAssetsExpanded) {
+      setExpandedAssetMap({});
+    } else {
+      const next = {};
+      filteredAssets.forEach((a) => {
+        next[a.id] = true;
+      });
+      setExpandedAssetMap(next);
+    }
+  };
 
   const openCreate = () => {
     setEditingId(null);
@@ -270,6 +304,17 @@ export default function AssetMappingView({
             </strong>
           </div>
           <div className="stat-spacer" />
+          {filteredAssets.length > 0 && (
+            <button
+              type="button"
+              className="btn-secondary sm"
+              onClick={handleToggleExpandAllAssets}
+              title={allAssetsExpanded ? '收起全部资产' : '展开全部资产'}
+            >
+              {allAssetsExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+              {allAssetsExpanded ? '收起' : '展开'}
+            </button>
+          )}
           <button type="button" className="btn-primary" onClick={openCreate}>
             <Plus size={15} /> 新建资产映射
           </button>
@@ -303,81 +348,124 @@ export default function AssetMappingView({
           <div className="task-list">
             {filteredAssets.map((rec) => {
               const usedBy = usageCountMap[rec.asset_id] || 0;
+              const isExpanded = Boolean(expandedAssetMap[rec.id]);
               return (
-                <article key={rec.id} className={`task-card ${!rec.enabled ? 'is-disabled' : ''}`}>
+                <article
+                  key={rec.id}
+                  className={`task-card strategy-card ${!rec.enabled ? 'is-disabled' : ''} ${
+                    isExpanded ? 'is-expanded' : 'is-collapsed'
+                  }`}
+                >
                   <div className="task-accent is-asset" />
-                  <div className="task-body">
-                    <div className="task-card-head">
-                      <div className="task-head-left">
-                        <div className="task-title-line">
-                          <span className="task-item-title">{rec.product_name || '未命名商品'}</span>
-                          <span className="path-chip mono-num">{rec.asset_id}</span>
-                          <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
-                            已绑定 {usedBy} 个任务
-                          </span>
-                        </div>
+                  <div className="task-body strategy-card-body">
+                    <div
+                      className="strategy-collapse-head"
+                      onClick={() => toggleAssetExpand(rec.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleAssetExpand(rec.id);
+                        }
+                      }}
+                    >
+                      <span className="collapse-chevron">
+                        {isExpanded ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                      </span>
+                      <div className="task-collapse-title-group">
+                        <span className="strategy-collapse-title">{rec.product_name || '未命名商品'}</span>
+                        <span className={`usage-chip ${usedBy > 0 ? 'is-used' : ''}`}>
+                          已绑 {usedBy} 任务
+                        </span>
+                      </div>
+                      <div className="collapse-head-right" onClick={(e) => e.stopPropagation()}>
+                        <span
+                          className="head-updated-time mono-num"
+                          title={`更新于 ${rec.updated_at || '—'}`}
+                        >
+                          {formatCompactUpdatedAt(rec.updated_at)}
+                        </span>
+                        <button
+                          type="button"
+                          className="head-edit-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEdit(rec, false);
+                          }}
+                        >
+                          <Edit3 size={12} /> 编辑
+                        </button>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(rec.enabled)}
+                            onChange={() => onToggleAsset(rec)}
+                          />
+                          <span className="slider" />
+                        </label>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="strategy-expand-body">
                         <div className="task-path">
                           <span className="path-chip">{rec.advertiser_name || '—'}</span>
                           <span className="path-sep">/</span>
                           <span className="path-chip">{rec.region || '—'}</span>
                           <span className="path-sep">/</span>
                           <span className="path-chip">{rec.campaign_name || '—'}</span>
+                          {rec.remark && <span className="path-chip">{rec.remark}</span>}
+                        </div>
+
+                        <div className="asset-id-grid mono-num">
+                          <div className="asset-id-cell">
+                            <span className="asset-id-k">advertiser_id</span>
+                            <span className="asset-id-v">{rec.advertiser_id || '—'}</span>
+                          </div>
+                          <div className="asset-id-cell">
+                            <span className="asset-id-k">store_id</span>
+                            <span className="asset-id-v">{rec.store_id || '—'}</span>
+                          </div>
+                          <div className="asset-id-cell">
+                            <span className="asset-id-k">campaign_id</span>
+                            <span className="asset-id-v">{rec.campaign_id || '—'}</span>
+                          </div>
+                          <div className="asset-id-cell">
+                            <span className="asset-id-k">spu_id</span>
+                            <span className="asset-id-v">{rec.spu_id || '—'}</span>
+                          </div>
+                        </div>
+
+                        {rec.feishu_chat_id && (
+                          <div className="asset-chat-line mono-num">
+                            <MessageSquare size={12} />
+                            <span>通知群：{rec.feishu_chat_id}</span>
+                          </div>
+                        )}
+
+                        <div className="task-card-foot">
+                          <span className="updated-time">更新于 {rec.updated_at || '—'}</span>
+                          <div className="card-ops">
+                            <button type="button" className="text-btn" onClick={() => openEdit(rec, true)}>
+                              <Copy size={13} /> 复制
+                            </button>
+                            <button type="button" className="text-btn" onClick={() => openEdit(rec, false)}>
+                              <Edit3 size={13} /> 编辑
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                className="text-btn is-danger"
+                                onClick={() => handleDeleteClick(rec)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
-                      <label className="switch">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rec.enabled)}
-                          onChange={() => onToggleAsset(rec)}
-                        />
-                        <span className="slider" />
-                      </label>
-                    </div>
-
-                    <div className="asset-id-grid mono-num">
-                      <div className="asset-id-cell">
-                        <span className="asset-id-k">advertiser_id</span>
-                        <span className="asset-id-v">{rec.advertiser_id || '—'}</span>
-                      </div>
-                      <div className="asset-id-cell">
-                        <span className="asset-id-k">store_id</span>
-                        <span className="asset-id-v">{rec.store_id || '—'}</span>
-                      </div>
-                      <div className="asset-id-cell">
-                        <span className="asset-id-k">campaign_id</span>
-                        <span className="asset-id-v">{rec.campaign_id || '—'}</span>
-                      </div>
-                      <div className="asset-id-cell">
-                        <span className="asset-id-k">spu_id</span>
-                        <span className="asset-id-v">{rec.spu_id || '—'}</span>
-                      </div>
-                    </div>
-
-                    {rec.feishu_chat_id && (
-                      <div className="asset-chat-line mono-num">
-                        <MessageSquare size={12} />
-                        <span>通知群：{rec.feishu_chat_id}</span>
-                      </div>
                     )}
-
-                    <div className="task-card-foot">
-                      <span className="updated-time">更新于 {rec.updated_at || '—'}</span>
-                      <div className="card-ops">
-                        <button type="button" className="text-btn" onClick={() => openEdit(rec, true)}>
-                          <Copy size={13} /> 复制
-                        </button>
-                        <button type="button" className="text-btn" onClick={() => openEdit(rec, false)}>
-                          <Edit3 size={13} /> 编辑
-                        </button>
-                        <button
-                          type="button"
-                          className="text-btn is-danger"
-                          onClick={() => handleDeleteClick(rec)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
                   </div>
                 </article>
               );

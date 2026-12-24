@@ -17,6 +17,10 @@ import {
   RotateCcw,
   Calendar,
   CalendarRange,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Repeat,
   Settings2,
   Sliders,
@@ -43,6 +47,14 @@ import FieldConfigModal from './components/FieldConfigModal.jsx';
 import RuleEngineView from './components/RuleEngineView.jsx';
 import AssetMappingView from './components/AssetMappingView.jsx';
 import { formatAssetDisplayName } from './utils/assetValidator.js';
+import { resolveModuleSwitches } from './utils/ruleValidator.js';
+
+function formatCompactUpdatedAt(str) {
+  const s = String(str || '').trim();
+  if (!s) return '—';
+  const m = s.match(/^\d{4}-(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
 
 function makeEmptySlot(start = '07:00', end = '10:00', interval = 10) {
   return {
@@ -96,6 +108,8 @@ export default function App() {
   const [hierarchyFields, setHierarchyFields] = useState([]);
   const [allTextFields, setAllTextFields] = useState([]);
   const [isOwner, setIsOwner] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [expandedTaskMap, setExpandedTaskMap] = useState({});
 
   const [tasks, setTasks] = useState([]);
   const [rules, setRules] = useState([]);
@@ -133,6 +147,7 @@ export default function App() {
     if ('hierarchyFields' in res) setHierarchyFields(res.hierarchyFields || []);
     if ('allTextFields' in res) setAllTextFields(res.allTextFields || []);
     if ('isOwner' in res) setIsOwner(Boolean(res.isOwner));
+    if ('isAdmin' in res) setIsAdmin(Boolean(res.isAdmin));
     if ('hasRuleTable' in res) setHasRuleTable(Boolean(res.hasRuleTable));
     if ('missingRuleColumns' in res) setMissingRuleColumns(res.missingRuleColumns || []);
     if ('hasAssetTable' in res) setHasAssetTable(Boolean(res.hasAssetTable));
@@ -265,6 +280,37 @@ export default function App() {
       showToast('规则策略已删除');
     } catch (err) {
       showToast(`删除规则失败：${err?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  const handleQuickRenameRule = async (rec, newName) => {
+    try {
+      await bitableService.quickRenameRule(rec, newName);
+      await loadAllData(false);
+      showToast(`策略已重命名为「${newName}」`);
+      return true;
+    } catch (err) {
+      showToast(`改名失败：${err?.message || '未知错误'}`, 'error');
+      return false;
+    }
+  };
+
+  const handleQuickToggleRuleSwitch = async (rec, switchKey) => {
+    const labelMap = {
+      exclude_enabled: '排除',
+      pullback_enabled: '盘中加入',
+      next_day_restore_enabled: '次日拉回',
+      boost_start_enabled: '开启加热',
+      boost_stop_enabled: '停止加热',
+    };
+    try {
+      const nextVal = await bitableService.quickToggleRuleSwitch(rec, switchKey);
+      await loadAllData(false);
+      showToast(`「${rec.name}」已${nextVal ? '开启' : '关闭'}${labelMap[switchKey] || ''}`);
+      return true;
+    } catch (err) {
+      showToast(err?.message || '切换开关失败', 'error');
+      return false;
     }
   };
 
@@ -431,6 +477,27 @@ export default function App() {
     () => filteredTasks.filter((t) => t.enabled).length,
     [filteredTasks]
   );
+
+  const toggleTaskExpand = (id) => {
+    setExpandedTaskMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allTasksExpanded = useMemo(
+    () => filteredTasks.length > 0 && filteredTasks.every((t) => Boolean(expandedTaskMap[t.id])),
+    [filteredTasks, expandedTaskMap]
+  );
+
+  const handleToggleExpandAllTasks = () => {
+    if (allTasksExpanded) {
+      setExpandedTaskMap({});
+    } else {
+      const next = {};
+      filteredTasks.forEach((t) => {
+        next[t.id] = true;
+      });
+      setExpandedTaskMap(next);
+    }
+  };
 
   const getFormOptionsFor = (fieldIndex) => {
     const field = hierarchyFields[fieldIndex];
@@ -692,7 +759,9 @@ export default function App() {
                 {mode === 'feishu' ? '已连接飞书' : mode === 'local' ? '本地预览' : '连接中'}
               </span>
             </div>
-            <div className="topbar-sub">北京时间 (UTC+8) · 编排 / 策略 / 资产映射</div>
+            <div className="topbar-sub">
+              {isAdmin ? '北京时间 (UTC+8) · 编排 / 策略 / 资产映射' : '北京时间 (UTC+8) · 编排 / 执行策略'}
+            </div>
           </div>
         </div>
 
@@ -707,14 +776,16 @@ export default function App() {
               <Settings2 size={15} />
             </button>
           )}
-          <button
-            type="button"
-            className="icon-btn"
-            title={activeTab === 'assets' ? '预览资产映射 JSON' : activeTab === 'rules' ? '预览策略 JSON' : '预览定时编排 JSON'}
-            onClick={() => setShowJsonModal(true)}
-          >
-            <Code2 size={15} />
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="icon-btn"
+              title={activeTab === 'assets' ? '预览资产映射 JSON' : activeTab === 'rules' ? '预览策略 JSON' : '预览定时编排 JSON'}
+              onClick={() => setShowJsonModal(true)}
+            >
+              <Code2 size={15} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -727,7 +798,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* 顶部双 Tab 导航 */}
+      {/* 顶部 Tab 导航（资产映射仅管理员可见） */}
       <nav className="nav-tabs-bar">
         <button
           type="button"
@@ -750,18 +821,20 @@ export default function App() {
           <span>执行策略</span>
           <em className="nav-count">{rules.length}</em>
         </button>
-        <button
-          type="button"
-          className={`nav-tab-btn ${activeTab === 'assets' ? 'is-active' : ''}`}
-          onClick={() => {
-            setActiveTab('assets');
-            setView('list');
-          }}
-        >
-          <KeyRound size={14} />
-          <span>资产映射</span>
-          <em className="nav-count">{assets.length}</em>
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            className={`nav-tab-btn ${activeTab === 'assets' ? 'is-active' : ''}`}
+            onClick={() => {
+              setActiveTab('assets');
+              setView('list');
+            }}
+          >
+            <KeyRound size={14} />
+            <span>资产映射</span>
+            <em className="nav-count">{assets.length}</em>
+          </button>
+        )}
       </nav>
 
       {toast && (
@@ -771,10 +844,11 @@ export default function App() {
         </div>
       )}
 
-      {activeTab === 'assets' ? (
+      {activeTab === 'assets' && isAdmin ? (
         <AssetMappingView
           assets={assets}
           tasks={tasks}
+          isAdmin={isAdmin}
           hierarchyFields={hierarchyFields}
           hasAssetTable={hasAssetTable}
           missingAssetColumns={missingAssetColumns}
@@ -789,6 +863,7 @@ export default function App() {
         <RuleEngineView
           rules={rules}
           tasks={tasks}
+          isAdmin={isAdmin}
           missingRuleColumns={missingRuleColumns}
           hasRuleTable={hasRuleTable}
           loading={loading}
@@ -797,6 +872,8 @@ export default function App() {
           onSaveRule={handleSaveRule}
           onToggleRule={handleToggleRule}
           onDeleteRule={handleDeleteRule}
+          onQuickRenameRule={handleQuickRenameRule}
+          onQuickToggleRuleSwitch={handleQuickToggleRuleSwitch}
         />
       ) : missingSystemColumns.length > 0 ? (
         <main className="main-content">
@@ -843,6 +920,17 @@ export default function App() {
               <strong className="stat-val is-muted">{filteredTasks.length - enabledCount}</strong>
             </div>
             <div className="stat-spacer" />
+            {filteredTasks.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary sm"
+                onClick={handleToggleExpandAllTasks}
+                title={allTasksExpanded ? '收起全部任务' : '展开全部任务'}
+              >
+                {allTasksExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+                {allTasksExpanded ? '收起' : '展开'}
+              </button>
+            )}
             <button type="button" className="btn-primary" onClick={openCreateForm}>
               <Plus size={15} />
               <span>新建编排</span>
@@ -921,27 +1009,103 @@ export default function App() {
                 const liveRule = ruleMapById.get(task.rule_set_id);
                 const displayRuleName = liveRule?.name || task.rule_set_name;
                 const liveAsset = assetMapById.get(task.asset_id);
+                const assetDisplayName = liveAsset ? formatAssetDisplayName(liveAsset) : '';
+                const isExpanded = Boolean(expandedTaskMap[task.id]);
+                const ruleSw = liveRule ? resolveModuleSwitches(liveRule.config || {}) : null;
+                const ruleBadges = ruleSw
+                  ? [
+                      { key: 'ex', label: '排', on: ruleSw.exclude_enabled, cls: 'is-exclude' },
+                      { key: 'pb', label: '加', on: ruleSw.pullback_enabled, cls: 'is-pullback' },
+                      { key: 'nr', label: '次', on: ruleSw.next_day_restore_enabled, cls: 'is-restore' },
+                      { key: 'bs', label: '热', on: ruleSw.boost_start_enabled, cls: 'is-boost-start' },
+                      { key: 'be', label: '停', on: ruleSw.boost_stop_enabled, cls: 'is-boost-stop' },
+                    ]
+                  : [];
 
                 return (
-                  <article key={task.id} className={`task-card ${!task.enabled ? 'is-disabled' : ''}`}>
+                  <article
+                    key={task.id}
+                    className={`task-card strategy-card ${!task.enabled ? 'is-disabled' : ''} ${
+                      isExpanded ? 'is-expanded' : 'is-collapsed'
+                    }`}
+                  >
                     <div className="task-accent" />
-                    <div className="task-body">
-                      <div className="task-card-head">
-                        <div className="task-head-left">
-                          <div className="task-title-line">
-                            <span className="task-item-title">{mainTitle}</span>
-                            <span className={`mode-chip ${isDateRanges ? 'is-range' : 'is-daily'}`}>
-                              {isDateRanges ? (
-                                <>
-                                  <CalendarRange size={11} /> 日期范围 ({sch.date_ranges?.length || 0}段)
-                                </>
-                              ) : (
-                                <>
-                                  <Repeat size={11} /> 每天执行
-                                </>
-                              )}
+                    <div className="task-body strategy-card-body">
+                      <div
+                        className="strategy-collapse-head"
+                        onClick={() => toggleTaskExpand(task.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleTaskExpand(task.id);
+                          }
+                        }}
+                      >
+                        <span className="collapse-chevron">
+                          {isExpanded ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                        </span>
+                        <div className="task-collapse-title-group">
+                          <span className="strategy-collapse-title">{mainTitle}</span>
+                          <span className={`mode-chip ${isDateRanges ? 'is-range' : 'is-daily'}`}>
+                            {isDateRanges ? (
+                              <>
+                                <CalendarRange size={11} /> 日期范围 ({sch.date_ranges?.length || 0}段)
+                              </>
+                            ) : (
+                              <>
+                                <Repeat size={11} /> 每天执行
+                              </>
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="collapse-head-right" onClick={(e) => e.stopPropagation()}>
+                          <span
+                            className="head-updated-time mono-num"
+                            title={`更新于 ${task.updated_at || '—'}`}
+                          >
+                            {formatCompactUpdatedAt(task.updated_at)}
+                          </span>
+                          <button
+                            type="button"
+                            className="head-edit-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditForm(task, false);
+                            }}
+                          >
+                            <Edit3 size={12} /> 编辑
+                          </button>
+                          {ruleBadges.length > 0 && (
+                            <span
+                              className="switch-mini-pills"
+                              title={`关联策略「${displayRuleName}」开关状态：排除 / 盘中加入 / 次日拉回 / 开启加热 / 停止加热`}
+                            >
+                              {ruleBadges.map((b) => (
+                                <span
+                                  key={b.key}
+                                  className={`switch-mini-pill ${b.on ? `is-on ${b.cls}` : 'is-off'}`}
+                                >
+                                  {b.label}
+                                </span>
+                              ))}
                             </span>
-                          </div>
+                          )}
+                          <label className="switch">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(task.enabled)}
+                              onChange={() => handleToggleTask(task)}
+                            />
+                            <span className="slider" />
+                          </label>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="strategy-expand-body">
                           {parentFields.length > 0 && (
                             <div className="task-path">
                               {parentFields.map((pf, idx) => (
@@ -954,71 +1118,47 @@ export default function App() {
                               ))}
                             </div>
                           )}
-                        </div>
-                        <label className="switch">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(task.enabled)}
-                            onChange={() => handleToggleTask(task)}
-                          />
-                          <span className="slider" />
-                        </label>
-                      </div>
 
-                      <div className="bound-bars-stack">
-                        <div className={`bound-rule-bar ${liveAsset ? 'is-asset-bound' : 'is-unbound'}`}>
-                          <KeyRound size={12} />
-                          <span>
-                            {liveAsset
-                              ? `已绑定资产：${liveAsset.asset_id}（camp: ${liveAsset.campaign_id}）`
-                              : task.asset_id
-                              ? `已绑定资产：${task.asset_id}`
-                              : '未绑定资产ID（点击编辑关联 TikTok ID）'}
-                          </span>
-                        </div>
-                        <div className={`bound-rule-bar ${displayRuleName ? '' : 'is-unbound'}`}>
-                          <Link2 size={12} />
-                          <span>
-                            {displayRuleName
-                              ? `执行策略：${displayRuleName}`
-                              : '未关联执行策略（点击编辑选择）'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {!isDateRanges ? (
-                        <div className="card-schedule-block">
-                          <TimelineBar slots={sch.time_slots || []} compact />
-                          <div className="slot-pills">
-                            {(sch.time_slots || []).map((s, idx) => {
-                              const meta = getIntervalMeta(s.interval_minutes);
-                              return (
-                                <span key={idx} className="slot-pill">
-                                  <i className="slot-dot" style={{ backgroundColor: meta.color }} />
-                                  <span className="mono-num">
-                                    {s.start_time}–{s.end_time}
-                                  </span>
-                                  <span className="slot-freq-tag">{meta.label}</span>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="card-ranges-list">
-                          {(sch.date_ranges || []).map((r, rIdx) => (
-                            <div key={rIdx} className="card-range-item">
-                              <div className="card-range-date">
-                                <Calendar size={12} />
-                                <span className="mono-num">
-                                  {r.start_date} 至 {r.end_date}
+                          <div className="bound-bars-stack">
+                            {isAdmin && (
+                              <div
+                                className={`bound-rule-bar ${liveAsset ? 'is-asset-bound' : 'is-unbound'}`}
+                                title={
+                                  liveAsset
+                                    ? `${liveAsset.asset_id} | camp: ${liveAsset.campaign_id} | spu: ${liveAsset.spu_id}`
+                                    : ''
+                                }
+                              >
+                                <KeyRound size={12} />
+                                <span>
+                                  {liveAsset
+                                    ? `已绑定资产：${assetDisplayName || liveAsset.product_name || '未命名资产'}${
+                                        liveAsset.remark ? `（${liveAsset.remark}）` : ''
+                                      }`
+                                    : task.asset_id
+                                    ? '已绑定资产（待同步资产名称）'
+                                    : '未绑定资产（点击编辑关联）'}
                                 </span>
                               </div>
+                            )}
+                            <div className={`bound-rule-bar ${displayRuleName ? '' : 'is-unbound'}`}>
+                              <Link2 size={12} />
+                              <span>
+                                {displayRuleName
+                                  ? `执行策略：${displayRuleName}`
+                                  : '未关联执行策略（点击编辑选择）'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {!isDateRanges ? (
+                            <div className="card-schedule-block">
+                              <TimelineBar slots={sch.time_slots || []} compact />
                               <div className="slot-pills">
-                                {(r.time_slots || []).map((s, sIdx) => {
+                                {(sch.time_slots || []).map((s, idx) => {
                                   const meta = getIntervalMeta(s.interval_minutes);
                                   return (
-                                    <span key={sIdx} className="slot-pill">
+                                    <span key={idx} className="slot-pill">
                                       <i className="slot-dot" style={{ backgroundColor: meta.color }} />
                                       <span className="mono-num">
                                         {s.start_time}–{s.end_time}
@@ -1029,36 +1169,65 @@ export default function App() {
                                 })}
                               </div>
                             </div>
-                          ))}
+                          ) : (
+                            <div className="card-ranges-list">
+                              {(sch.date_ranges || []).map((r, rIdx) => (
+                                <div key={rIdx} className="card-range-item">
+                                  <div className="card-range-date">
+                                    <Calendar size={12} />
+                                    <span className="mono-num">
+                                      {r.start_date} 至 {r.end_date}
+                                    </span>
+                                  </div>
+                                  <div className="slot-pills">
+                                    {(r.time_slots || []).map((s, sIdx) => {
+                                      const meta = getIntervalMeta(s.interval_minutes);
+                                      return (
+                                        <span key={sIdx} className="slot-pill">
+                                          <i className="slot-dot" style={{ backgroundColor: meta.color }} />
+                                          <span className="mono-num">
+                                            {s.start_time}–{s.end_time}
+                                          </span>
+                                          <span className="slot-freq-tag">{meta.label}</span>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="task-card-foot">
+                            <span className="updated-time">更新于 {task.updated_at || '—'}</span>
+                            <div className="card-ops">
+                              <button
+                                type="button"
+                                className="text-btn"
+                                onClick={() => openEditForm(task, true)}
+                              >
+                                <Copy size={13} /> 复制
+                              </button>
+                              <button
+                                type="button"
+                                className="text-btn"
+                                onClick={() => openEditForm(task, false)}
+                              >
+                                <Edit3 size={13} /> 编辑
+                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  className="text-btn is-danger"
+                                  onClick={() => handleDeleteTask(task)}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       )}
-
-                      <div className="task-card-foot">
-                        <span className="updated-time">更新于 {task.updated_at || '—'}</span>
-                        <div className="card-ops">
-                          <button
-                            type="button"
-                            className="text-btn"
-                            onClick={() => openEditForm(task, true)}
-                          >
-                            <Copy size={13} /> 复制
-                          </button>
-                          <button
-                            type="button"
-                            className="text-btn"
-                            onClick={() => openEditForm(task, false)}
-                          >
-                            <Edit3 size={13} /> 编辑
-                          </button>
-                          <button
-                            type="button"
-                            className="text-btn is-danger"
-                            onClick={() => handleDeleteTask(task)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
                     </div>
                   </article>
                 );
@@ -1091,39 +1260,43 @@ export default function App() {
                 </label>
               </div>
 
-              <div className="asset-bind-box">
-                <div className="asset-bind-head">
-                  <label className="field-label" style={{ marginBottom: 0 }}>
-                    关联资产映射（推荐：选中后自动填充下方名称并绑定 TikTok ID）
-                  </label>
-                  <button
-                    type="button"
-                    className="text-btn"
-                    onClick={() => setActiveTab('assets')}
-                  >
-                    <KeyRound size={12} /> 管理资产
-                  </button>
-                </div>
-                <div className="select-wrap">
-                  <select
-                    value={selectedAssetId}
-                    onChange={(e) => handleSelectAssetInTask(e.target.value)}
-                  >
-                    <option value="">暂不绑定资产（仅手填业务名）</option>
-                    {assets.map((a) => (
-                      <option key={a.id} value={a.asset_id}>
-                        {formatAssetDisplayName(a)} [{a.asset_id}]{a.enabled ? '' : '（已停用）'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                {selectedAssetObj && (
-                  <div className="bound-asset-preview mono-num">
-                    adv: {selectedAssetObj.advertiser_id} · store: {selectedAssetObj.store_id} · camp: {selectedAssetObj.campaign_id} · spu: {selectedAssetObj.spu_id}
-                    {selectedAssetObj.feishu_chat_id ? ` · 群: ${selectedAssetObj.feishu_chat_id}` : ''}
+              {isAdmin && (
+                <div className="asset-bind-box">
+                  <div className="asset-bind-head">
+                    <label className="field-label" style={{ marginBottom: 0 }}>
+                      关联资产映射（仅管理员可见：选中后自动填充下方名称并绑定 TikTok ID）
+                    </label>
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={() => setActiveTab('assets')}
+                    >
+                      <KeyRound size={12} /> 管理资产
+                    </button>
                   </div>
-                )}
-              </div>
+                  <div className="select-wrap">
+                    <select
+                      value={selectedAssetId}
+                      onChange={(e) => handleSelectAssetInTask(e.target.value)}
+                    >
+                      <option value="">暂不绑定资产（仅手填业务名）</option>
+                      {assets.map((a) => (
+                        <option key={a.id} value={a.asset_id}>
+                          {formatAssetDisplayName(a)}
+                          {a.remark ? `（${a.remark}）` : ''}
+                          {a.enabled ? '' : '（已停用）'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {selectedAssetObj && (
+                    <div className="bound-asset-preview mono-num">
+                      adv: {selectedAssetObj.advertiser_id} · store: {selectedAssetObj.store_id} · camp: {selectedAssetObj.campaign_id} · spu: {selectedAssetObj.spu_id}
+                      {selectedAssetObj.feishu_chat_id ? ` · 群: ${selectedAssetObj.feishu_chat_id}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid-2">
                 {hierarchyFields.map((hf, idx) => (
@@ -1195,7 +1368,7 @@ export default function App() {
               {selectedRuleObj && (
                 <div className="selected-rule-preview">
                   <div className="selected-rule-meta mono-num">
-                    ID: {selectedRuleObj.rule_set_id} · 每日排除上限{' '}
+                    每日排除上限{' '}
                     {selectedRuleObj.config?.global_params?.daily_exclude_limit ?? '不限制'}
                     {selectedRuleObj.config?.global_params?.daily_exclude_limit ? '条' : ''}
                   </div>

@@ -3,15 +3,20 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Copy,
   Database,
   Edit3,
   Flame,
+  Pencil,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   Sliders,
   Sparkles,
@@ -44,9 +49,18 @@ import {
 } from '../utils/ruleValidator.js';
 import { RULE_TABLE_COLUMNS } from '../services/bitableService.js';
 
+function formatCompactUpdatedAt(str) {
+  const s = String(str || '').trim();
+  if (!s) return '—';
+  // 2026-12-24 17:50:12 -> 12-24 17:50
+  const m = s.match(/^\d{4}-(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+
 export default function RuleEngineView({
   rules = [],
   tasks = [],
+  isAdmin = false,
   missingRuleColumns = [],
   hasRuleTable = true,
   loading = false,
@@ -55,8 +69,15 @@ export default function RuleEngineView({
   onSaveRule,
   onToggleRule,
   onDeleteRule,
+  onQuickRenameRule,
+  onQuickToggleRuleSwitch,
 }) {
   const [subView, setSubView] = useState('list'); // list | form
+  const [searchText, setSearchText] = useState('');
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
+  const [togglingPillKey, setTogglingPillKey] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [ruleSetId, setRuleSetId] = useState('');
   const [name, setName] = useState('');
@@ -102,6 +123,76 @@ export default function RuleEngineView({
 
   const toggleSubRuleExpand = (id) => {
     setExpandedSubRuleMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const filteredRules = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return rules;
+    return rules.filter((r) => (r.name || '').toLowerCase().includes(q));
+  }, [rules, searchText]);
+
+  const allStrategiesExpanded = useMemo(
+    () => filteredRules.length > 0 && filteredRules.every((r) => Boolean(expandedStrategyMap[r.id])),
+    [filteredRules, expandedStrategyMap]
+  );
+
+  const handleToggleExpandAll = () => {
+    if (allStrategiesExpanded) {
+      setExpandedStrategyMap({});
+    } else {
+      const next = {};
+      filteredRules.forEach((r) => {
+        next[r.id] = true;
+      });
+      setExpandedStrategyMap(next);
+    }
+  };
+
+  const startInlineRename = (rec, e) => {
+    e.stopPropagation();
+    if (!isAdmin) return;
+    setRenamingId(rec.id);
+    setRenameDraft(rec.name || '');
+  };
+
+  const cancelInlineRename = (e) => {
+    if (e) e.stopPropagation();
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const submitInlineRename = async (rec, e) => {
+    if (e) e.stopPropagation();
+    const clean = renameDraft.trim();
+    if (!clean || clean === rec.name) {
+      setRenamingId(null);
+      setRenameDraft('');
+      return;
+    }
+    if (!onQuickRenameRule) return;
+    setRenamingBusy(true);
+    try {
+      const ok = await onQuickRenameRule(rec, clean);
+      if (ok) {
+        setRenamingId(null);
+        setRenameDraft('');
+      }
+    } finally {
+      setRenamingBusy(false);
+    }
+  };
+
+  const handlePillClick = async (rec, switchKey, e) => {
+    e.stopPropagation();
+    if (!onQuickToggleRuleSwitch) return;
+    const busyKey = `${rec.id}:${switchKey}`;
+    if (togglingPillKey) return;
+    setTogglingPillKey(busyKey);
+    try {
+      await onQuickToggleRuleSwitch(rec, switchKey);
+    } finally {
+      setTogglingPillKey('');
+    }
   };
 
   const usageCountMap = useMemo(() => {
@@ -538,6 +629,17 @@ export default function RuleEngineView({
             </strong>
           </div>
           <div className="stat-spacer" />
+          {filteredRules.length > 0 && (
+            <button
+              type="button"
+              className="btn-secondary sm"
+              onClick={handleToggleExpandAll}
+              title={allStrategiesExpanded ? '收起全部策略' : '展开全部策略'}
+            >
+              {allStrategiesExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+              {allStrategiesExpanded ? '收起' : '展开'}
+            </button>
+          )}
           <button type="button" className="btn-secondary sm" onClick={() => openCreate(true)}>
             <Sparkles size={13} /> GMV完整模板
           </button>
@@ -546,26 +648,53 @@ export default function RuleEngineView({
           </button>
         </div>
 
+        {rules.length > 0 && (
+          <section className="filter-panel">
+            <div className="search-box">
+              <Search size={14} />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="检索策略名称..."
+              />
+              {searchText && (
+                <button type="button" className="clear-x" onClick={() => setSearchText('')}>
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {loading ? (
           <div className="empty-box">正在同步执行策略数据...</div>
-        ) : rules.length === 0 ? (
+        ) : filteredRules.length === 0 ? (
           <div className="empty-box">
             <div className="empty-icon">
               <Sliders size={22} />
             </div>
-            <p>还没有配置任何执行策略</p>
+            <p>{searchText.trim() ? '没有匹配的策略名称' : '还没有配置任何执行策略'}</p>
             <div className="empty-btn-row">
-              <button type="button" className="btn-primary" onClick={() => openCreate(true)}>
-                <Sparkles size={14} /> 一键导入 GMV Max v3.2 完整策略
-              </button>
-              <button type="button" className="btn-secondary" onClick={() => openCreate(false)}>
-                从空白新建
-              </button>
+              {searchText.trim() ? (
+                <button type="button" className="btn-secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="btn-primary" onClick={() => openCreate(true)}>
+                    <Sparkles size={14} /> 一键导入 GMV Max v3.2 完整策略
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => openCreate(false)}>
+                    从空白新建
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ) : (
           <div className="task-list">
-            {rules.map((rec) => {
+            {filteredRules.map((rec) => {
               const gp = rec.config?.global_params || {};
               const ndr = rec.config?.next_day_restore || {};
               const bc = rec.config?.boost_config || {};
@@ -578,12 +707,13 @@ export default function RuleEngineView({
               const bStartItems = bc.start_rules || [];
               const bStopItems = bc.stop_rules || [];
               const isExpanded = Boolean(expandedStrategyMap[rec.id]);
+              const isRenaming = renamingId === rec.id;
               const miniBadges = [
-                { key: 'ex', label: '排', on: sw.exclude_enabled, cls: 'is-exclude' },
-                { key: 'pb', label: '加', on: sw.pullback_enabled, cls: 'is-pullback' },
-                { key: 'nr', label: '次', on: sw.next_day_restore_enabled, cls: 'is-restore' },
-                { key: 'bs', label: '热', on: sw.boost_start_enabled, cls: 'is-boost-start' },
-                { key: 'be', label: '停', on: sw.boost_stop_enabled, cls: 'is-boost-stop' },
+                { key: 'exclude_enabled', label: '排', fullName: '排除', on: sw.exclude_enabled, cls: 'is-exclude' },
+                { key: 'pullback_enabled', label: '加', fullName: '盘中加入', on: sw.pullback_enabled, cls: 'is-pullback' },
+                { key: 'next_day_restore_enabled', label: '次', fullName: '次日拉回', on: sw.next_day_restore_enabled, cls: 'is-restore' },
+                { key: 'boost_start_enabled', label: '热', fullName: '开启加热', on: sw.boost_start_enabled, cls: 'is-boost-start' },
+                { key: 'boost_stop_enabled', label: '停', fullName: '停止加热', on: sw.boost_stop_enabled, cls: 'is-boost-stop' },
               ];
 
               return (
@@ -597,11 +727,13 @@ export default function RuleEngineView({
                   <div className="task-body strategy-card-body">
                     <div
                       className="strategy-collapse-head"
-                      onClick={() => toggleStrategyExpand(rec.id)}
+                      onClick={() => {
+                        if (!isRenaming) toggleStrategyExpand(rec.id);
+                      }}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (!isRenaming && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           toggleStrategyExpand(rec.id);
                         }
@@ -610,28 +742,105 @@ export default function RuleEngineView({
                       <span className="collapse-chevron">
                         {isExpanded ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
                       </span>
-                      <span className="strategy-collapse-title">{rec.name}</span>
-                      <span className="switch-mini-pills" title="排除 / 盘中加入 / 次日拉回 / 开启加热 / 停止加热">
-                        {miniBadges.map((b) => (
-                          <span
-                            key={b.key}
-                            className={`switch-mini-pill ${b.on ? `is-on ${b.cls}` : 'is-off'}`}
+
+                      {isRenaming ? (
+                        <div className="inline-rename-wrap" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="text"
+                            className="inline-rename-input"
+                            value={renameDraft}
+                            autoFocus
+                            disabled={renamingBusy}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                submitInlineRename(rec, e);
+                              } else if (e.key === 'Escape') {
+                                cancelInlineRename(e);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="inline-rename-btn is-save"
+                            title="保存名称"
+                            disabled={renamingBusy}
+                            onClick={(e) => submitInlineRename(rec, e)}
                           >
-                            {b.label}
-                          </span>
-                        ))}
-                      </span>
-                      <label
-                        className="switch"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rec.enabled)}
-                          onChange={() => onToggleRule(rec)}
-                        />
-                        <span className="slider" />
-                      </label>
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-rename-btn"
+                            title="取消"
+                            disabled={renamingBusy}
+                            onClick={cancelInlineRename}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="strategy-title-group">
+                          <span className="strategy-collapse-title">{rec.name}</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              className="inline-edit-name-btn"
+                              title="快捷修改策略名称（管理员）"
+                              onClick={(e) => startInlineRename(rec, e)}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="collapse-head-right" onClick={(e) => e.stopPropagation()}>
+                        <span
+                          className="head-updated-time mono-num"
+                          title={`更新于 ${rec.updated_at || '—'}`}
+                        >
+                          {formatCompactUpdatedAt(rec.updated_at)}
+                        </span>
+                        <button
+                          type="button"
+                          className="head-edit-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEdit(rec, false);
+                          }}
+                        >
+                          <Edit3 size={12} /> 编辑
+                        </button>
+                        <span className="switch-mini-pills">
+                          {miniBadges.map((b) => {
+                            const busy = togglingPillKey === `${rec.id}:${b.key}`;
+                            return (
+                              <button
+                                key={b.key}
+                                type="button"
+                                disabled={Boolean(togglingPillKey)}
+                                className={`switch-mini-pill is-clickable ${b.on ? `is-on ${b.cls}` : 'is-off'} ${
+                                  busy ? 'is-busy' : ''
+                                }`}
+                                title={`点击${b.on ? '关闭' : '开启'}「${b.fullName}」`}
+                                onClick={(e) => handlePillClick(rec, b.key, e)}
+                              >
+                                {b.label}
+                              </button>
+                            );
+                          })}
+                        </span>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(rec.enabled)}
+                            onChange={() => onToggleRule(rec)}
+                          />
+                          <span className="slider" />
+                        </label>
+                      </div>
                     </div>
 
                     {isExpanded && (
@@ -640,7 +849,6 @@ export default function RuleEngineView({
                           <span className="mode-chip is-range">
                             {getCategoryLabel(rec.category)}
                           </span>
-                          <span className="path-chip mono-num">ID: {rec.rule_set_id}</span>
                           {gp.daily_exclude_limit !== null &&
                             gp.daily_exclude_limit !== undefined &&
                             gp.daily_exclude_limit !== '' && (
@@ -786,13 +994,15 @@ export default function RuleEngineView({
                             >
                               <Edit3 size={14} /> 编辑
                             </button>
-                            <button
-                              type="button"
-                              className="text-btn is-danger"
-                              onClick={() => handleDeleteClick(rec)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                className="text-btn is-danger"
+                                onClick={() => handleDeleteClick(rec)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
